@@ -4,33 +4,9 @@ import { mkdtemp, mkdir, rm, readFile, readdir, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { runProvision, toolOnPath, type ExecFn, type ProvisionerSdk } from "./provisioner.ts";
+import { runProvision, toolOnPath, type ProvisionerSdk } from "./provisioner.ts";
+import { RecordingExec, type ExecCall } from "./test-helpers.ts";
 import { MARKER_PATH } from "./validate.ts";
-
-export interface ExecCall {
-  file: string;
-  args: string[];
-  cwd?: string;
-  shell?: undefined;
-}
-
-export class RecordingExec {
-  calls: ExecCall[] = [];
-  failOn: string | null = null;
-  failWith: Error | null = null;
-  spawnedPids: number[] = [];
-
-  exec: ExecFn = async (file, args, options) => {
-    this.calls.push({ file, args, cwd: options?.cwd });
-    if (options?.onSpawn) {
-      const pid = 4200 + this.calls.length;
-      this.spawnedPids.push(pid);
-      options.onSpawn(pid);
-    }
-    if (this.failOn && file === this.failOn && this.failWith) throw this.failWith;
-    return { stdout: "", stderr: "" };
-  };
-}
 
 interface WorkspaceAgentCreateInput {
   config: Record<string, unknown>;
@@ -134,6 +110,7 @@ const SETTINGS = {
   bmadTools: "claude-code,opencode,pi,hermes",
   agentToolEnabled: false,
   escalationDelaySeconds: 120,
+  agentDailyCap: 3,
 };
 
 interface Harness {
@@ -261,6 +238,98 @@ test("happy path runs steps in order with argv arrays and completes the marker",
     });
     assert.equal(marker.workspaceId, "ws-1");
     assert.equal(marker.orchestratorAgentId, "agent-1");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("an agent-source run records source, requester, and creation time in the marker", async () => {
+  const h = await harness();
+  try {
+    const before = Date.now();
+    const result = await runProvision(input(h, { source: "agent", requestedByAgentId: "agent-77" }));
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    const marker = JSON.parse(await readFile(join(h.root, "demo", MARKER_PATH), "utf8"));
+    assert.equal(marker.source, "agent");
+    assert.equal(marker.requestedByAgentId, "agent-77");
+    const created = Date.parse(marker.createdAt);
+    assert.ok(Number.isFinite(created), "createdAt must be an ISO timestamp");
+    assert.ok(created >= before - 1, "createdAt must be the marker write time");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("an operator run records source operator with no requester", async () => {
+  const h = await harness();
+  try {
+    const result = await runProvision(input(h));
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    const marker = JSON.parse(await readFile(join(h.root, "demo", MARKER_PATH), "utf8"));
+    assert.equal(marker.source, "operator");
+    assert.equal(marker.requestedByAgentId, undefined);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("re-running an agent-created project keeps the original provenance", async () => {
+  const h = await harness();
+  try {
+    await runProvision(input(h, { source: "agent", requestedByAgentId: "agent-77" }));
+    const result = await runProvision(input(h, { goal: undefined }));
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    const marker = JSON.parse(await readFile(join(h.root, "demo", MARKER_PATH), "utf8"));
+    assert.equal(marker.source, "agent");
+    assert.equal(marker.requestedByAgentId, "agent-77");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("an agent-source run passes the requesting agent id into the orchestrator prompt", async () => {
+  const h = await harness();
+  try {
+    const prompts: { builderProfile?: string; goal?: string; requestedByAgentId?: string }[] = [];
+    const result = await runProvision(
+      input(h, {
+        source: "agent",
+        requestedByAgentId: "agent-77",
+        buildPrompt: (arg: { builderProfile?: string; goal?: string; requestedByAgentId?: string }) => {
+          prompts.push(arg);
+          return `PROMPT<<${arg.goal ?? "no-goal"}>>`;
+        },
+      }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    assert.equal(prompts.length, 1);
+    assert.equal(prompts[0].builderProfile, "BMAD Build");
+    assert.equal(prompts[0].requestedByAgentId, "agent-77");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("the recreate path passes the requesting agent id into the prompt too", async () => {
+  const h = await harness();
+  try {
+    await runProvision(input(h, { source: "agent", requestedByAgentId: "agent-77" }));
+    h.sdk.dropAgent("agent-1");
+
+    const prompts: { requestedByAgentId?: string }[] = [];
+    const result = await runProvision(
+      input(h, {
+        source: "agent",
+        requestedByAgentId: "agent-77",
+        buildPrompt: (arg: { requestedByAgentId?: string }) => {
+          prompts.push(arg);
+          return "PROMPT<<recreated>>";
+        },
+      }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    assert.equal(prompts.length, 1);
+    assert.equal(prompts[0].requestedByAgentId, "agent-77");
   } finally {
     await h.cleanup();
   }

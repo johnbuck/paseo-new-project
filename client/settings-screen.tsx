@@ -7,6 +7,7 @@ import { FieldLabel } from "./ui";
 
 type MaybeError = string | null;
 type DelayText = string | null;
+type CapText = string | null;
 
 interface ProfileOption {
   id: string;
@@ -20,6 +21,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const [draft, setDraft] = useState<SettingsValues | null>(null);
   const [savedAt, setSavedAt] = useState<MaybeError>(null);
   const [delayText, setDelayText] = useState<DelayText>(null);
+  const [capText, setCapText] = useState<CapText>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -50,6 +52,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
     if (settingsState.status === "ready") {
       setDraft({ ...settingsState.values });
       setDelayText(String(settingsState.values.escalationDelaySeconds));
+      setCapText(String(settingsState.values.agentDailyCap));
     }
   }, [settingsState.status, settingsState.status === "ready" ? settingsState.values : null, settingsState.status === "ready" ? settingsState.revision : null]);
 
@@ -114,8 +117,10 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
       ...draft,
       // Clamp whatever partial text is in the field into the valid range.
       escalationDelaySeconds: Math.min(Math.max(draft.escalationDelaySeconds, 5), 86400),
+      agentDailyCap: Math.min(Math.max(draft.agentDailyCap, 0), 1000),
     };
     setDelayText(String(clamped.escalationDelaySeconds));
+    setCapText(String(clamped.agentDailyCap));
     const ok = await settingsState.save(clamped, revision);
     if (ok) setSavedAt(new Date().toISOString());
   }
@@ -181,21 +186,44 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
       />
       <Text style={styles.note}>Comma-separated tool IDs passed to the BMAD installer.</Text>
 
-      <Text style={styles.section}>Agent tool</Text>
+      <Text style={styles.section}>Agent tools</Text>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Toggle the new_project agent tool"
+        accessibilityLabel="Toggle the new_project and orchestrator_prompt agent tools"
         style={styles.optionRow}
         onPress={() => update("agentToolEnabled", !draft.agentToolEnabled)}
       >
         <Text style={{ ...styles.badge, color: draft.agentToolEnabled ? theme.colors.accent : theme.colors.foregroundMuted }}>
           {draft.agentToolEnabled ? "☑" : "☐"}
         </Text>
-        <Text style={styles.optionText}>Attach the new_project agent tool to orchestrators</Text>
+        <Text style={styles.optionText}>Offer new_project and orchestrator_prompt to top-level agents</Text>
       </Pressable>
       <Text style={styles.note}>
-        Off by default. While it is on, every plugin start, stop or reload reopens open agent sessions once, before
-        their next prompt; switching this toggle does the same. The tool is offered only to plugin-owned orchestrators.
+        While on, any agent with no parent is offered both tools; sub-agents get neither. Every plugin start, stop or
+        reload reopens open agent sessions once, before their next prompt; switching this toggle does the same.
+      </Text>
+
+      <Text style={styles.section}>Agent tool daily cap</Text>
+      <TextInput
+        style={styles.input}
+        value={capText ?? String(draft.agentDailyCap)}
+        onChangeText={(value) => {
+          // Keep the raw text while typing; an emptied or partial field must
+          // not snap the input back to a placeholder value mid-edit.
+          setCapText(value);
+          const parsed = Number.parseInt(value, 10);
+          if (Number.isFinite(parsed)) update("agentDailyCap", parsed);
+        }}
+        onBlur={() => {
+          const parsed = Number.parseInt(capText ?? "", 10);
+          const next = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 0), 1000) : draft.agentDailyCap;
+          setCapText(String(next));
+        }}
+        keyboardType="number-pad"
+      />
+      <Text style={styles.note}>
+        Most projects per day that agents may create through new_project, counted across restarts. 0 turns agent-created
+        projects off; the slash command and Command Center form are never capped.
       </Text>
 
       <Text style={styles.section}>Escalation delay (seconds)</Text>

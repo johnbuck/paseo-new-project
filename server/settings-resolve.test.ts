@@ -1,6 +1,7 @@
 import assert from "assert/strict";
 import { test } from "node:test";
 import { applyDevOverrides, expandHome } from "./settings-resolve.ts";
+import { settingsSchema } from "../shared/settings.ts";
 
 test("expandHome expands a bare tilde and tilde paths", () => {
   assert.equal(expandHome("~", "/users/base"), "/users/base");
@@ -71,5 +72,13 @@ function defaults() {
     bmadTools: "claude-code,opencode,pi,hermes",
     agentToolEnabled: false,
     escalationDelaySeconds: 120,
+    agentDailyCap: 3,
   };
 }
+
+test("settings schema defaults the agent daily cap to 3", () => {
+  const parsed = settingsSchema.parse({});
+  assert.equal(parsed.agentDailyCap, 3);
+  assert.equal(settingsSchema.safeParse({ agentDailyCap: -1 }).success, false);
+  assert.equal(settingsSchema.safeParse({ agentDailyCap: 2.5 }).success, false);
+});

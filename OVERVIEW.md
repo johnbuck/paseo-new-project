@@ -34,10 +34,17 @@ defaults are `BMAD Orchestrator` and `BMAD Build`.
 - BMAD tools: the tools list passed to the unattended BMAD install.
 - Escalation delay: seconds a permission request stays unanswered before the
   plugin reminds the orchestrator once.
-- Agent tool (default off): exposes a `new_project` tool to plugin-owned
-  orchestrators. While it is on, every plugin start, stop, or reload reopens
-  open agent sessions once, before their next idle prompt; switching the toggle
-  does the same.
+- Agent tools (default off): offers `new_project` and the read-only
+  `orchestrator_prompt` to every top-level agent (any agent with no parent);
+  sub-agents get neither. `orchestrator_prompt` returns the exact prompt a
+  new orchestrator would receive, without creating anything. While the
+  toggle is on, every plugin start, stop, or reload reopens open agent
+  sessions once, before their next idle prompt; switching the toggle does
+  the same.
+- Agent tool daily cap (default 3): the most projects per day agents may
+  create through `new_project`, counted from the resume markers under the
+  root so reloads and restarts reset nothing. 0 turns agent-created projects
+  off; the slash command and Command Center form are never capped.
 
 The plugin never allows or denies permission requests and never prints or
 stores secrets.
@@ -53,8 +60,13 @@ runs). Pi and Hermes auto-allowed the few plain bash writes observed; neither
 config was audited, and Pi failed as an orchestrator in the runs tried, so it
 is not recommended for that role. Guardrails or harness
 refusals can happen before Paseo sees anything, so workers must report
-refusals themselves. The `new_project` agent tool is not delivered to OpenCode
-agents. Command Center items need an open workspace, and at phone widths the
+refusals themselves. While the agent-tools toggle is on, every plugin start,
+stop, or reload reopens open agent sessions once, and OpenCode agents do not
+receive plugin session tools at all; agent-created projects cost tokens and
+disk, bounded by the daily cap (which also bounds the chain of projects the
+plugin's own orchestrators could create, since they are top-level too).
+Command Center
+items need an open workspace, and at phone widths the
 sidebar can cover a form opened from the Command Center until it is closed.
 Only Claude Code, OpenCode, Pi and Hermes have been exercised; providers other
 than those four are untested.

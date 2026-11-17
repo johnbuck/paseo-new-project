@@ -48,14 +48,30 @@ Three triggers, one provisioner:
    workspace is active. At phone widths the sidebar can cover a form opened from the
    Command Center; closing the sidebar reveals the form, after which every control
    hit-tests to itself.
-3. **Agent tool**: a `new_project` tool offered to plugin-owned orchestrators, off by
-   default. While it is on, every plugin start, stop, or reload reopens open agent
-   sessions once, before their next idle prompt; switching the toggle does the same. The
-   tool starts a job and returns its job id.
+3. **Agent tools**: `new_project` and `orchestrator_prompt`, offered together to
+   every top-level agent (any agent with no parent; sub-agents get neither),
+   off by default. Turn them on in Settings → Plugins → paseo-new-project →
+   New project: toggle "Offer new_project and orchestrator_prompt to
+   top-level agents" and Save. `new_project` starts a job and returns its job
+   id; agent-created projects are capped per day (see Settings) and the cap
+   count survives plugin reloads and daemon restarts. `orchestrator_prompt`
+   is read-only: it returns, without creating anything, the exact standard
+   prompt a new orchestrator would receive for the configured builder
+   profile, with the agent-supplied goal variant when a goal is given.
 
+   Drawbacks while the toggle is on: every plugin start, stop, or reload
+   reopens open agent sessions once, before their next idle prompt (switching
+   the toggle does the same); OpenCode agents do not receive plugin session
+   tools at all; each agent-created project costs tokens and disk like any
+   provision; and the plugin's own orchestrators are top-level agents too, so
+   they can themselves create further projects — the daily cap is what bounds
+   that chain.
 Provisioning runs as a background job. Progress is recorded in a marker at
-`.git/paseo-new-project.json`, so re-running the same name resumes from the first
-incomplete step, reuses the existing workspace and orchestrator, and never creates a
+`.git/paseo-new-project.json` (including who triggered it: operator or agent,
+the creation time, and for agent-created projects the requesting agent's id),
+so re-running the same name resumes from the first
+incomplete step, reuses the existing workspace and orchestrator, and never
+creates a
 second one. A directory holding only a `.git` with zero commits and no remote is adopted
 as a crash between `git init` and the marker write; any other non-empty unmarked
 directory (including `.git` with commits, a remote, or a symlinked or file `.git`) is
@@ -75,7 +91,13 @@ Settings → Plugins → paseo-new-project → New project.
   use for workers.
 - **BMAD tools** (default `claude-code,opencode,pi,hermes`): tools list for the
   unattended install.
-- **Agent tool** (default off): see above.
+- **Agent tools** (default off): see above. While on, every top-level agent
+  is offered `new_project` and `orchestrator_prompt`.
+- **Agent tool daily cap** (default 3, clamped to 0–1000): the most projects
+  per day that agents may create through `new_project`, counted from the
+  resume markers so reloads and restarts reset nothing. 0 turns agent-created
+  projects off entirely; the slash command and Command Center form are never
+  capped.
 - **Escalation delay** (default 120 s, clamped to 5–86400): how long a permission
   request may stay pending before the orchestrator gets one reminder.
 
@@ -109,8 +131,8 @@ than those four are untested.
   the schedule runner is the one caller seen setting the flag; the MCP
   `create_agent` tool passes no such field. Untested: other OpenCode configs;
   the `unattended` auto-accept path live.
-- **OpenCode**: session tools like `new_project` are not delivered to OpenCode agents at
-  all.
+- **OpenCode**: session tools like `new_project` and `orchestrator_prompt` are
+  not delivered to OpenCode agents at all.
 - **Claude Code**: workers in asking mode surface requests to Paseo and the parent can
   answer them there. Guardrails PreToolUse can deny a call inside the harness before any
   permission surfaces; worker briefs phrased as bare exact commands relayed through

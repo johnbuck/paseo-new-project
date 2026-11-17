@@ -54,6 +54,39 @@ test("marker round-trips through .git", async () => {
   }
 });
 
+test("initial marker provenance round-trips and survives later step writes", async () => {
+  const { root, target } = await tempTarget();
+  try {
+    await mkdir(join(target, ".git"), { recursive: true });
+    await writeInitialMarker(target, { mkdir: true }, { source: "agent", createdAt: "2026-11-16T10:00:00.000Z", requestedByAgentId: "agent-9" });
+    await markStep(target, "git-init");
+    await markStep(target, "workspace", { workspaceId: "ws-4" });
+    const read = await readMarker(target);
+    assert.ok(read);
+    assert.equal(read.source, "agent");
+    assert.equal(read.createdAt, "2026-11-16T10:00:00.000Z");
+    assert.equal(read.requestedByAgentId, "agent-9");
+    assert.equal(read.workspaceId, "ws-4");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("writeInitialMarker without provenance stores no provenance fields", async () => {
+  const { root, target } = await tempTarget();
+  try {
+    await mkdir(join(target, ".git"), { recursive: true });
+    await writeInitialMarker(target, { mkdir: true });
+    const read = await readMarker(target);
+    assert.ok(read);
+    assert.equal(read.source, undefined);
+    assert.equal(read.createdAt, undefined);
+    assert.equal(read.requestedByAgentId, undefined);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("readMarker returns null only when the marker is absent", async () => {
   const { root, target } = await tempTarget();
   try {

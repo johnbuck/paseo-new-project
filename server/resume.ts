@@ -7,7 +7,17 @@ export type StepName = "mkdir" | "git-init" | "marker" | "bmad-install" | "works
 
 export const STEP_ORDER: StepName[] = ["mkdir", "git-init", "marker", "bmad-install", "workspace", "orchestrator"];
 
-export interface Marker {
+/** Who triggered provisioning and when; written once, at the first marker write. */
+export interface MarkerProvenance {
+  /** "agent" only when the run came through the agent tool; the daily cap counts these. */
+  source?: "operator" | "agent";
+  /** ISO timestamp of the provisioning run (captured at run start, recorded at the first marker write). */
+  createdAt?: string;
+  /** Agent id that requested an agent-created project. */
+  requestedByAgentId?: string;
+}
+
+export interface Marker extends MarkerProvenance {
   version: 1;
   steps: Partial<Record<StepName, true>>;
   workspaceId?: string;
@@ -52,8 +62,12 @@ async function writeMarkerFile(target: string, marker: Marker): Promise<void> {
   await rename(tmpPath, finalPath);
 }
 
-export async function writeInitialMarker(target: string, completed: Partial<Record<StepName, true>>): Promise<Marker> {
-  const marker: Marker = { version: 1, steps: { ...completed } };
+export async function writeInitialMarker(
+  target: string,
+  completed: Partial<Record<StepName, true>>,
+  provenance?: MarkerProvenance,
+): Promise<Marker> {
+  const marker: Marker = { version: 1, steps: { ...completed }, ...(provenance ?? {}) };
   await writeMarkerFile(target, marker);
   return marker;
 }

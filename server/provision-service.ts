@@ -3,7 +3,7 @@ import type { SettingsValues } from "../shared/settings.ts";
 import type { PaseoApi } from "@getpaseo/client";
 import { JobRegistry, type JobStatus } from "./jobs.ts";
 import { shellFreeExec } from "./exec.ts";
-import { runProvision, type ProvisionerSdk } from "./provisioner.ts";
+import { runProvision, type ExecFn, type ProvisionerSdk } from "./provisioner.ts";
 import { applyDevOverrides, expandHome } from "./settings-resolve.ts";
 
 export function adaptSdk(paseo: PaseoApi): ProvisionerSdk {
@@ -51,6 +51,21 @@ export interface ProvisionStartInput {
   goal?: string;
   /** "agent" only when the request came through the new_project agent tool. */
   goalSource?: "operator" | "agent";
+  /** Marker provenance: "agent" runs are counted by the agent daily cap. */
+  source?: "operator" | "agent";
+  /** Requesting agent id for agent-created projects; reaches the marker and the prompt. */
+  requestedByAgentId?: string;
+  /**
+   * Called exactly once when this start's job settles, or immediately when a
+   * job for the name is already running (this call started nothing). The
+   * agent-tool path uses it to release the cap slot it reserved.
+   */
+  release?: () => void;
+}
+
+export interface ProvisionServiceOverrides {
+  /** Test seam: replaces the real execFile-backed exec. */
+  exec?: ExecFn;
 }
 
 export interface ProvisionService {
@@ -66,38 +81,51 @@ export interface ProvisionServiceHooks {
 export function createProvisionService(
   loadSettings: () => Promise<SettingsValues>,
   hooks: ProvisionServiceHooks = {},
+  overrides: ProvisionServiceOverrides = {},
 ): ProvisionService {
   const registry = new JobRegistry();
+  const exec = overrides.exec ?? shellFreeExec;
 
   return {
     start(input, deps) {
       const sdk = adaptSdk(deps.paseo);
       const { job, existed } = registry.start(input.name, async (report) => {
-        const settings = await loadResolvedSettings(loadSettings);
-        report("mkdir");
-        const result = await runProvision({
-          name: input.name,
-          goal: input.goal,
-          goalSource: input.goalSource ?? "operator",
-          settings,
-          exec: shellFreeExec,
-          sdk,
-          pathEnv: process.env.PATH ?? "",
-          buildPrompt: ({ builderProfile, goal, goalSource }) =>
-            orchestratorPrompt({ builderProfile, goal, goalSource }),
-          onStep: report,
-          onOwnedAgent: hooks.onOwnedAgent,
-        });
-        if (result.ok) {
-          job.step = result.kind === "existing" ? "orchestrator" : job.step;
-          job.report = result.report;
-          job.kind = result.kind;
-        } else {
-          job.step = result.step;
-          job.message = result.error;
-          throw new Error(result.error);
+        try {
+          const settings = await loadResolvedSettings(loadSettings);
+          report("mkdir");
+          const result = await runProvision({
+            name: input.name,
+            goal: input.goal,
+            goalSource: input.goalSource ?? "operator",
+            source: input.source,
+            requestedByAgentId: input.requestedByAgentId,
+            settings,
+            exec,
+            sdk,
+            pathEnv: process.env.PATH ?? "",
+            buildPrompt: ({ builderProfile, goal, goalSource, requestedByAgentId }) =>
+              orchestratorPrompt({ builderProfile, goal, goalSource, requestedByAgentId }),
+            onStep: report,
+            onOwnedAgent: hooks.onOwnedAgent,
+          });
+          if (result.ok) {
+            job.step = result.kind === "existing" ? "orchestrator" : job.step;
+            job.report = result.report;
+            job.kind = result.kind;
+          } else {
+            job.step = result.step;
+            job.message = result.error;
+            throw new Error(result.error);
+          }
+        } finally {
+          // The cap slot must free whether the job completed or failed.
+          input.release?.();
         }
       });
+      if (existed) {
+        // This call started nothing; a reserved slot frees immediately.
+        input.release?.();
+      }
       return { jobId: job.id, existed };
     },
     status(query) {

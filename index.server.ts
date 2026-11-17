@@ -4,7 +4,8 @@ import { settings, type SettingsValues } from "./shared/settings";
 import { createProvisionService, loadResolvedSettings } from "./server/provision-service.ts";
 import { applyDevOverrides, DEV_SETTINGS_ENV } from "./server/settings-resolve.ts";
 import { Escalation, Ownership, SeedController } from "./server/ownership.ts";
-import { createNewProjectTool, createToolHookControl } from "./server/tool-attach.ts";
+import { createNewProjectTool, createOrchestratorPromptTool, createToolHookControl } from "./server/tool-attach.ts";
+import { createCapGuard } from "./server/agent-cap.ts";
 
 const log = (...args: unknown[]) => console.log("[paseo-new-project]", ...args);
 
@@ -175,17 +176,35 @@ export default function contribute(server: PluginServerContext) {
     }),
   );
 
-  // T9: the new_project agent tool, registered only while the setting is on.
-  const tool = createNewProjectTool((input, paseo) =>
-    provision.start(input, { paseo: paseo as never }),
+  // T9+: the new_project and orchestrator_prompt agent tools, offered to
+  // every top-level agent while the setting is on. Only the agent path is
+  // capped; the operator triggers (slash command, Command Center) never are.
+  // The toggle resolves through the same dev-override path as every other
+  // runtime setting consumer, so PNP_DEV_SETTINGS applies here too.
+  const resolvedSettingsForTools = async () => applyDevOverrides(await loadSettings(), process.env).values;
+  // The serialized cap guard: check-then-reserve under an in-process mutex,
+  // counted from markers plus in-flight reservations.
+  const capGuard = createCapGuard(async () => {
+    const settings = await loadResolvedSettings(loadSettings);
+    return { root: settings.root, cap: settings.agentDailyCap };
+  });
+  const newProjectTool = createNewProjectTool(
+    (input, paseo) => provision.start(input, { paseo: paseo as never }),
+    (name) => capGuard.check(name),
   );
+  const orchestratorPromptTool = createOrchestratorPromptTool(async () => {
+    const settings = await loadResolvedSettings(loadSettings);
+    return settings.builderProfile;
+  });
   const toolControl = createToolHookControl({
     server,
-    tool,
-    readInitial: loadSettings,
+    tools: [newProjectTool, orchestratorPromptTool],
+    readInitial: resolvedSettingsForTools,
     subscribe: (listener) =>
       pluginSettings.subscribe((state) => {
-        if (state.status === "ready") listener(state.values as SettingsValues);
+        if (state.status === "ready") {
+          listener(applyDevOverrides(state.values as SettingsValues, process.env).values);
+        }
       }),
     log,
   });

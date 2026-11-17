@@ -13,6 +13,7 @@ import {
   readMarker,
   writeInitialMarker,
   type Marker,
+  type MarkerProvenance,
   type OrchestratorSnapshot,
   type StepName,
 } from "./resume.ts";
@@ -168,11 +169,20 @@ export interface ProvisionInput {
   name: string;
   goal?: string;
   goalSource?: ProvisionGoalSource;
+  /** "agent" only when the run came through the agent tool; recorded in the marker. */
+  source?: "operator" | "agent";
+  /** Requesting agent id for agent-created projects; recorded in the marker and prompt. */
+  requestedByAgentId?: string;
   settings: SettingsValues;
   exec: ExecFn;
   sdk: ProvisionerSdk;
   pathEnv: string;
-  buildPrompt: (input: { builderProfile: string; goal?: string; goalSource: ProvisionGoalSource }) => string;
+  buildPrompt: (input: {
+    builderProfile: string;
+    goal?: string;
+    goalSource: ProvisionGoalSource;
+    requestedByAgentId?: string;
+  }) => string;
   onStep?: (step: StepName) => void;
   /** Reports the id of every orchestrator agent this run creates or recreates. */
   onOwnedAgent?: (agentId: string) => void;
@@ -230,6 +240,14 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
   const target = resolved.target;
   captureTarget(target);
 
+  // Provenance is written once, at the first marker write; a resumed run
+  // keeps the provenance of the run that created the project.
+  const provenance: MarkerProvenance = {
+    source: input.source ?? "operator",
+    createdAt: new Date().toISOString(),
+    ...(input.requestedByAgentId ? { requestedByAgentId: input.requestedByAgentId } : {}),
+  };
+
   let marker: Marker | null = null;
   if (resolved.existing === "marker") {
     try {
@@ -247,6 +265,7 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
       marker,
       goal,
       goalSource: goalSource ?? "operator",
+      requestedByAgentId: input.requestedByAgentId,
       sdk,
       buildPrompt,
       orchestratorProfileName: settings.orchestratorProfile,
@@ -257,7 +276,7 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
 
   if (plan.backfill.length > 0) {
     const backfill = Object.fromEntries(plan.backfill.map((step) => [step, true])) as Partial<Record<StepName, true>>;
-    await writeInitialMarker(target, backfill);
+    await writeInitialMarker(target, backfill, provenance);
   }
 
   let workspaceId: string | null = marker?.workspaceId ?? null;
@@ -279,7 +298,7 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
         await markStep(target, step);
       } else if (step === "marker") {
         if (!marker) {
-          await writeInitialMarker(target, { mkdir: true, "git-init": true });
+          await writeInitialMarker(target, { mkdir: true, "git-init": true }, provenance);
         }
         await markStep(target, step);
       } else if (step === "bmad-install") {
@@ -346,7 +365,12 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
             sdk,
             workspaceId,
             orchestratorProfile,
-      prompt: buildPrompt({ builderProfile: settings.builderProfile, goal, goalSource: goalSource ?? "operator" }),
+            prompt: buildPrompt({
+              builderProfile: settings.builderProfile,
+              goal,
+              goalSource: goalSource ?? "operator",
+              requestedByAgentId: input.requestedByAgentId,
+            }),
           });
           agentId = agent.id;
         }
@@ -393,8 +417,14 @@ async function completeRun(input: {
   marker: Marker;
   goal?: string;
   goalSource: ProvisionGoalSource;
+  requestedByAgentId?: string;
   sdk: ProvisionerSdk;
-  buildPrompt: (input: { builderProfile: string; goal?: string; goalSource: ProvisionGoalSource }) => string;
+  buildPrompt: (input: {
+    builderProfile: string;
+    goal?: string;
+    goalSource: ProvisionGoalSource;
+    requestedByAgentId?: string;
+  }) => string;
   orchestratorProfileName: string;
   builderProfileName: string;
   onOwnedAgent?: (agentId: string) => void;
@@ -441,7 +471,12 @@ async function completeRun(input: {
       sdk,
       workspaceId,
       orchestratorProfile,
-      prompt: input.buildPrompt({ builderProfile: input.builderProfileName, goal, goalSource: input.goalSource }),
+      prompt: input.buildPrompt({
+        builderProfile: input.builderProfileName,
+        goal,
+        goalSource: input.goalSource,
+        requestedByAgentId: input.requestedByAgentId,
+      }),
     });
     input.onOwnedAgent?.(agent.id);
     await markStep(target, "orchestrator", { orchestratorAgentId: agent.id });
