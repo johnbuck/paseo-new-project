@@ -165,6 +165,22 @@ const BMAD_VERSION = "6.12.4";
 
 export type ProvisionGoalSource = "operator" | "agent";
 
+export interface BuildPromptInput {
+  builderProfile: string;
+  goal?: string;
+  goalSource: ProvisionGoalSource;
+  requestedByAgentId?: string;
+  /** True when the provisioner arms Leakguard in new repositories. */
+  leakguard: boolean;
+}
+
+export type BuildPromptFn = (input: BuildPromptInput) => string;
+
+/** argv that arms the Leakguard hooks in one repository. */
+export function leakguardArmArgs(target: string): string[] {
+  return ["install", "--repo", target, "--i-have-approval"];
+}
+
 export interface ProvisionInput {
   name: string;
   goal?: string;
@@ -177,12 +193,7 @@ export interface ProvisionInput {
   exec: ExecFn;
   sdk: ProvisionerSdk;
   pathEnv: string;
-  buildPrompt: (input: {
-    builderProfile: string;
-    goal?: string;
-    goalSource: ProvisionGoalSource;
-    requestedByAgentId?: string;
-  }) => string;
+  buildPrompt: BuildPromptFn;
   onStep?: (step: StepName) => void;
   /** Reports the id of every orchestrator agent this run creates or recreates. */
   onOwnedAgent?: (agentId: string) => void;
@@ -218,6 +229,16 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
   }
   if (!(await toolOnPath("npx", pathEnv))) {
     throw new StepError("preflight", "npx was not found on PATH");
+  }
+  if (settings.leakguardEnabled) {
+    try {
+      await access(settings.leakguardPath, constants.X_OK);
+    } catch {
+      throw new StepError(
+        "preflight",
+        `leak guard is on but no executable leakguard was found at ${settings.leakguardPath}; install it or turn the setting off`,
+      );
+    }
   }
 
   const config = await sdk.config.get();
@@ -270,6 +291,7 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
       buildPrompt,
       orchestratorProfileName: settings.orchestratorProfile,
       builderProfileName: settings.builderProfile,
+      leakguard: settings.leakguardEnabled,
       onOwnedAgent: input.onOwnedAgent,
     });
   }
@@ -295,6 +317,19 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
         await markStep(target, step);
       } else if (step === "git-init") {
         await exec("git", ["init"], { cwd: target });
+        // Arm before the step is marked: a failed arm leaves git-init
+        // incomplete, so a re-run inits (idempotent) and arms again rather
+        // than continuing with an unguarded repository.
+        if (settings.leakguardEnabled) {
+          try {
+            await exec(settings.leakguardPath, leakguardArmArgs(target), { cwd: target });
+          } catch (error) {
+            throw new StepError(
+              step,
+              `leak guard arming failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
         await markStep(target, step);
       } else if (step === "marker") {
         if (!marker) {
@@ -370,6 +405,7 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
               goal,
               goalSource: goalSource ?? "operator",
               requestedByAgentId: input.requestedByAgentId,
+              leakguard: settings.leakguardEnabled,
             }),
           });
           agentId = agent.id;
@@ -419,14 +455,10 @@ async function completeRun(input: {
   goalSource: ProvisionGoalSource;
   requestedByAgentId?: string;
   sdk: ProvisionerSdk;
-  buildPrompt: (input: {
-    builderProfile: string;
-    goal?: string;
-    goalSource: ProvisionGoalSource;
-    requestedByAgentId?: string;
-  }) => string;
+  buildPrompt: BuildPromptFn;
   orchestratorProfileName: string;
   builderProfileName: string;
+  leakguard: boolean;
   onOwnedAgent?: (agentId: string) => void;
 }): Promise<ProvisionResult> {
   const { target, marker, goal, goalSource, sdk } = input;
@@ -476,6 +508,7 @@ async function completeRun(input: {
         goal,
         goalSource: input.goalSource,
         requestedByAgentId: input.requestedByAgentId,
+        leakguard: input.leakguard,
       }),
     });
     input.onOwnedAgent?.(agent.id);

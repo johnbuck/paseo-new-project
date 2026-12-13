@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createProvisionService } from "./provision-service.ts";
+import { homedir } from "node:os";
+import { createProvisionService, loadResolvedSettings } from "./provision-service.ts";
 import { RecordingExec } from "./test-helpers.ts";
 import type { SettingsValues } from "../shared/settings.ts";
 import type { PaseoApi } from "@getpaseo/client";
@@ -16,6 +17,8 @@ const SETTINGS: SettingsValues = {
   agentToolEnabled: false,
   escalationDelaySeconds: 120,
   agentDailyCap: 3,
+  leakguardEnabled: false,
+  leakguardPath: "/nonexistent/leakguard",
 };
 
 /** Minimal PaseoApi fake: enough of config/workspaces/agents for one provision. */
@@ -108,4 +111,14 @@ test("a release slot is called immediately when a job is already running for the
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("resolved settings expand a tilde in the leak guard path like the root", async () => {
+  const resolved = await loadResolvedSettings(async () => ({
+    ...SETTINGS,
+    root: "~/Projects",
+    leakguardPath: "~/.local/share/leakguard/current/bin/leakguard",
+  }));
+  assert.equal(resolved.root, join(homedir(), "Projects"));
+  assert.equal(resolved.leakguardPath, join(homedir(), ".local/share/leakguard/current/bin/leakguard"));
 });

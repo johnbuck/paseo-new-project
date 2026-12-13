@@ -111,6 +111,8 @@ const SETTINGS = {
   agentToolEnabled: false,
   escalationDelaySeconds: 120,
   agentDailyCap: 3,
+  leakguardEnabled: false,
+  leakguardPath: "/nonexistent/leakguard",
 };
 
 interface Harness {
@@ -239,6 +241,104 @@ test("happy path runs steps in order with argv arrays and completes the marker",
     assert.equal(marker.workspaceId, "ws-1");
     assert.equal(marker.orchestratorAgentId, "agent-1");
   } finally {
+    await h.cleanup();
+  }
+});
+
+async function fakeLeakguard(): Promise<{ path: string; cleanup: () => Promise<void> }> {
+  const dir = await mkdtemp(join(tmpdir(), "pnp-lg-"));
+  const path = join(dir, "leakguard");
+  await writeFile(path, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  return { path, cleanup: () => rm(dir, { recursive: true, force: true }) };
+}
+
+test("leak guard on: arms the new repository right after git init and tells the prompt", async () => {
+  const h = await harness();
+  const lg = await fakeLeakguard();
+  try {
+    const prompts: { leakguard?: boolean }[] = [];
+    const result = await runProvision(
+      input(h, {
+        settings: { ...SETTINGS, root: h.root, leakguardEnabled: true, leakguardPath: lg.path },
+        buildPrompt: (arg: { leakguard?: boolean }) => {
+          prompts.push(arg);
+          return "PROMPT";
+        },
+      }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    const target = join(h.root, "demo");
+    const commands = h.exec.calls.map((call: ExecCall) => [call.file, ...call.args]);
+    assert.deepEqual(commands[0], ["git", "init"]);
+    assert.deepEqual(commands[1], [lg.path, "install", "--repo", target, "--i-have-approval"]);
+    assert.equal(h.exec.calls[1]!.cwd, target);
+    assert.equal(commands[2]![0], "npx");
+    assert.equal(commands.length, 3);
+    assert.deepEqual(prompts.map((p) => p.leakguard), [true]);
+  } finally {
+    await lg.cleanup();
+    await h.cleanup();
+  }
+});
+
+test("leak guard off: the prompt is told the repository is not armed", async () => {
+  const h = await harness();
+  try {
+    const prompts: { leakguard?: boolean }[] = [];
+    const result = await runProvision(
+      input(h, {
+        buildPrompt: (arg: { leakguard?: boolean }) => {
+          prompts.push(arg);
+          return "PROMPT";
+        },
+      }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    assert.deepEqual(prompts.map((p) => p.leakguard), [false]);
+    assert.ok(h.exec.calls.every((call: ExecCall) => call.file !== SETTINGS.leakguardPath));
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("leak guard on with no binary at the configured path fails preflight and creates nothing", async () => {
+  const h = await harness();
+  try {
+    const result = await runProvision(
+      input(h, { settings: { ...SETTINGS, root: h.root, leakguardEnabled: true, leakguardPath: join(h.root, "missing") } }),
+    );
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.equal(result.step, "preflight");
+      assert.match(result.error, /leak guard is on/);
+    }
+    assert.equal(h.exec.calls.length, 0);
+    await assert.rejects(() => readFile(join(h.root, "demo")));
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("a failed leak guard arm fails git-init, leaves it unmarked, and installs nothing", async () => {
+  const h = await harness();
+  const lg = await fakeLeakguard();
+  try {
+    h.exec.failOn = lg.path;
+    h.exec.failWith = new Error("exit 2");
+    const result = await runProvision(
+      input(h, { settings: { ...SETTINGS, root: h.root, leakguardEnabled: true, leakguardPath: lg.path } }),
+    );
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.equal(result.step, "git-init");
+      assert.match(result.error, /leak guard arming failed/);
+    }
+    assert.ok(!h.exec.calls.some((call: ExecCall) => call.file === "npx"));
+    assert.equal(h.sdk.workspacesCreated.length, 0);
+    const marker = JSON.parse(await readFile(join(h.root, "demo", MARKER_PATH), "utf8"));
+    assert.equal(marker.steps["git-init"], undefined);
+  } finally {
+    await lg.cleanup();
     await h.cleanup();
   }
 });

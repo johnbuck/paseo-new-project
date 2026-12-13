@@ -32,6 +32,10 @@ defaults are `BMAD Orchestrator` and `BMAD Build`.
 - Orchestrator profile: the agent profile used to start the orchestrator.
 - Builder profile: the profile the orchestrator is told to use for workers.
 - BMAD tools: the tools list passed to the unattended BMAD install.
+- Leak guard (default off): arms Unjangled Leakguard's commit and push hooks
+  in each new repository right after `git init`, from a configurable binary
+  path, and adds leak guard rules to the orchestrator prompt. Provisioning
+  stops at preflight if the binary is missing while this is on.
 - Escalation delay: seconds a permission request stays unanswered before the
   plugin reminds the orchestrator once.
 - Agent tools (default off): offers `new_project` and the read-only

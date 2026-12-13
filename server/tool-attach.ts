@@ -81,7 +81,12 @@ export function createNewProjectTool(start: StartProvisionFn, checkCap: CheckCap
   });
 }
 
-export function createOrchestratorPromptTool(loadBuilderProfile: () => Promise<string>): AgentToolDefinition {
+export interface OrchestratorPromptSettings {
+  builderProfile: string;
+  leakguard: boolean;
+}
+
+export function createOrchestratorPromptTool(loadPromptSettings: () => Promise<OrchestratorPromptSettings>): AgentToolDefinition {
   return defineAgentTool({
     name: "orchestrator_prompt",
     title: "Orchestrator prompt",
@@ -94,11 +99,11 @@ export function createOrchestratorPromptTool(loadBuilderProfile: () => Promise<s
       if (context.agent.parentAgentId !== null) {
         return NOT_TOP_LEVEL("orchestrator_prompt");
       }
-      const builderProfile = await loadBuilderProfile();
+      const { builderProfile, leakguard } = await loadPromptSettings();
       const text = orchestratorPrompt(
         input.goal === undefined
-          ? { builderProfile }
-          : { builderProfile, goal: input.goal, goalSource: "agent" },
+          ? { builderProfile, leakguard }
+          : { builderProfile, leakguard, goal: input.goal, goalSource: "agent" },
       );
       return { text };
     },

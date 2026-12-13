@@ -11,7 +11,7 @@ type MaybeError = string | null;
 const STEP_LIST = [
   { id: "preflight", label: "Preflight checks" },
   { id: "mkdir", label: "Create directory" },
-  { id: "git-init", label: "git init" },
+  { id: "git-init", label: "git init (and leak guard, when on)" },
   { id: "marker", label: "Write resume marker" },
   { id: "bmad-install", label: "Install BMAD" },
   { id: "workspace", label: "Create Orchestrator workspace" },

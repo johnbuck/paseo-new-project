@@ -14,6 +14,11 @@ export const settingsSchema = z.object({
   // Capped at 24h: the escalation runs on setTimeout, which overflows past
   // ~2^31 ms and would fire immediately.
   escalationDelaySeconds: z.number().int().min(5).max(86400).default(120),
+  // Arm the Unjangled Leakguard git hooks in every new repository right after
+  // git init. Off by default: the guard is an optional machine install, and
+  // provisioning fails at preflight when this is on and the binary is missing.
+  leakguardEnabled: z.boolean().default(false),
+  leakguardPath: z.string().min(1).default("~/.local/share/leakguard/current/bin/leakguard"),
 });
 
 export type SettingsValues = z.output<typeof settingsSchema>;

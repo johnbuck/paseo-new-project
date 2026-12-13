@@ -194,7 +194,7 @@ export default function contribute(server: PluginServerContext) {
   );
   const orchestratorPromptTool = createOrchestratorPromptTool(async () => {
     const settings = await loadResolvedSettings(loadSettings);
-    return settings.builderProfile;
+    return { builderProfile: settings.builderProfile, leakguard: settings.leakguardEnabled };
   });
   const toolControl = createToolHookControl({
     server,

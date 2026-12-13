@@ -91,6 +91,16 @@ Settings → Plugins → paseo-new-project → New project.
   use for workers.
 - **BMAD tools** (default `claude-code,opencode,pi,hermes`): tools list for the
   unattended install.
+- **Leak guard** (default off) and **leak guard path** (default
+  `~/.local/share/leakguard/current/bin/leakguard`): while on, every new
+  repository is armed with Unjangled Leakguard right after `git init`
+  (`leakguard install --repo <project> --i-have-approval`), and the orchestrator
+  prompt gains a section telling it and its workers to fix guard findings at
+  source, never bypass or disarm the hooks, and escalate exemptions, policy
+  approvals, and pushes. A run with the toggle on fails at preflight when no
+  executable is at the path, and a failed arm fails the `git init` step, so a
+  re-run arms again instead of continuing unguarded. Projects created before the
+  toggle was on are not armed retroactively.
 - **Agent tools** (default off): see above. While on, every top-level agent
   is offered `new_project` and `orchestrator_prompt`.
 - **Agent tool daily cap** (default 3, clamped to 0–1000): the most projects

@@ -189,6 +189,36 @@ test("prompt contains no harness tool or provider CLI names", () => {
   }
 });
 
+test("the leak guard section appears only when the repository is armed", () => {
+  for (const prompt of [
+    orchestratorPrompt({ builderProfile: "BMAD Build" }),
+    orchestratorPrompt({ builderProfile: "BMAD Build", goal: "ship it", leakguard: false }),
+  ]) {
+    assert.doesNotMatch(prompt, /Leakguard|Leak guard/);
+  }
+  for (const prompt of [
+    orchestratorPrompt({ builderProfile: "BMAD Build", leakguard: true }),
+    orchestratorPrompt({ builderProfile: "BMAD Build", goal: "ship it", leakguard: true }),
+  ]) {
+    assert.match(prompt, /## Leak guard/);
+    assert.match(prompt, /armed with Unjangled Leakguard/);
+    assert.match(prompt, /Tell every worker that commits or pushes about the guard/);
+    assert.match(prompt, /never prints the matched value/);
+    assert.match(prompt, /BLOCK/);
+    assert.match(prompt, /Fix every finding at its source/);
+    assert.match(prompt, /no hook-skipping flags/);
+    assert.match(prompt, /no disarming or uninstalling the guard/);
+    assert.match(prompt, /rotate it/);
+    assert.match(prompt, /Exemptions, policy approvals/);
+    assert.ok(
+      prompt.indexOf("## Commands and Guardrails") < prompt.indexOf("## Leak guard") &&
+        prompt.indexOf("## Leak guard") < prompt.indexOf("## Sub-agents and permissions"),
+      "the leak guard section sits between Guardrails and the sub-agent rules",
+    );
+    assertNoHarnessToolNames(prompt);
+  }
+});
+
 test("prompt is a pure function of its inputs", () => {
   const a = orchestratorPrompt({ builderProfile: "BMAD Build", goal: "x" });
   const b = orchestratorPrompt({ builderProfile: "BMAD Build", goal: "x" });

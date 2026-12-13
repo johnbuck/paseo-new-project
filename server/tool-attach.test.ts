@@ -42,6 +42,8 @@ const DEFAULTS: SettingsValues = {
   agentToolEnabled: true,
   escalationDelaySeconds: 120,
   agentDailyCap: 3,
+  leakguardEnabled: false,
+  leakguardPath: "/nonexistent/leakguard",
 };
 
 type HookResult = { tools: AgentToolDefinition[] } | void;
@@ -83,7 +85,7 @@ const refuseCap: AgentCapDecision = {
 function bothTools(): AgentToolDefinition[] {
   return [
     createNewProjectTool((() => ({ jobId: "j", existed: false })) as StartProvisionFn, async () => allowCap),
-    createOrchestratorPromptTool(async () => "BMAD Build"),
+    createOrchestratorPromptTool(async () => ({ builderProfile: "BMAD Build", leakguard: false })),
   ];
 }test("an unlabelled top-level agent is offered both tools", async () => {
   const tools = bothTools();
@@ -193,22 +195,33 @@ test("new_project refuses when the daily cap is reached and starts nothing", asy
   assert.equal(starts.length, 0);
 });
 
+const PROMPT_SETTINGS = { builderProfile: DEFAULTS.builderProfile, leakguard: false };
+
 test("orchestrator_prompt returns the exact standard prompt for the configured builder", async () => {
-  const tool = createOrchestratorPromptTool(async () => DEFAULTS.builderProfile);
+  const tool = createOrchestratorPromptTool(async () => PROMPT_SETTINGS);
   const result = await tool.execute({}, topLevelContext());
   assert.equal(result.isError, undefined);
   assert.equal(result.text, orchestratorPrompt({ builderProfile: DEFAULTS.builderProfile }));
 });
 
 test("orchestrator_prompt with a goal returns the agent-supplied goal variant", async () => {
-  const tool = createOrchestratorPromptTool(async () => DEFAULTS.builderProfile);
+  const tool = createOrchestratorPromptTool(async () => PROMPT_SETTINGS);
   const result = await tool.execute({ goal: "ship it" }, topLevelContext());
   assert.equal(result.text, orchestratorPrompt({ builderProfile: DEFAULTS.builderProfile, goal: "ship it", goalSource: "agent" }));
   assert.match(result.text ?? "", /another Paseo agent/i);
 });
 
+test("orchestrator_prompt carries the leak guard section exactly when the setting is on", async () => {
+  const armed = createOrchestratorPromptTool(async () => ({ ...PROMPT_SETTINGS, leakguard: true }));
+  const armedResult = await armed.execute({}, topLevelContext());
+  assert.equal(armedResult.text, orchestratorPrompt({ builderProfile: DEFAULTS.builderProfile, leakguard: true }));
+  assert.match(armedResult.text ?? "", /## Leak guard/);
+  const plain = await createOrchestratorPromptTool(async () => PROMPT_SETTINGS).execute({}, topLevelContext());
+  assert.doesNotMatch(plain.text ?? "", /Leak guard|Leakguard/);
+});
+
 test("orchestrator_prompt refuses a sub-agent and creates nothing", async () => {
-  const tool = createOrchestratorPromptTool(async () => DEFAULTS.builderProfile);
+  const tool = createOrchestratorPromptTool(async () => PROMPT_SETTINGS);
   const refused = await tool.execute({}, childContext());
   assert.equal(refused.isError, true);
   assert.match(refused.text ?? "", /top-level|parent/i);

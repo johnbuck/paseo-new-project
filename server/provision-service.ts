@@ -103,8 +103,8 @@ export function createProvisionService(
             exec,
             sdk,
             pathEnv: process.env.PATH ?? "",
-            buildPrompt: ({ builderProfile, goal, goalSource, requestedByAgentId }) =>
-              orchestratorPrompt({ builderProfile, goal, goalSource, requestedByAgentId }),
+            buildPrompt: ({ builderProfile, goal, goalSource, requestedByAgentId, leakguard }) =>
+              orchestratorPrompt({ builderProfile, goal, goalSource, requestedByAgentId, leakguard }),
             onStep: report,
             onOwnedAgent: hooks.onOwnedAgent,
           });
@@ -142,7 +142,11 @@ export async function loadResolvedSettings(loadSettings: () => Promise<SettingsV
   if (overridden.active) {
     console.log(`[paseo-new-project] dev settings override active for keys: ${Object.keys(diff(base, overridden.values)).join(", ")}`);
   }
-  return { ...overridden.values, root: expandHome(overridden.values.root) };
+  return {
+    ...overridden.values,
+    root: expandHome(overridden.values.root),
+    leakguardPath: expandHome(overridden.values.leakguardPath),
+  };
 }
 
 function diff(base: SettingsValues, overridden: SettingsValues): Partial<SettingsValues> {

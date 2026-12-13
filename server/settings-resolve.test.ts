@@ -73,6 +73,8 @@ function defaults() {
     agentToolEnabled: false,
     escalationDelaySeconds: 120,
     agentDailyCap: 3,
+    leakguardEnabled: false,
+    leakguardPath: "~/.local/share/leakguard/current/bin/leakguard",
   };
 }
 

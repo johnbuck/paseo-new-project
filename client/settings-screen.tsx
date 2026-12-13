@@ -186,6 +186,33 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
       />
       <Text style={styles.note}>Comma-separated tool IDs passed to the BMAD installer.</Text>
 
+      <Text style={styles.section}>Leak guard</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Toggle arming Unjangled Leakguard in new projects"
+        style={styles.optionRow}
+        onPress={() => update("leakguardEnabled", !draft.leakguardEnabled)}
+      >
+        <Text style={{ ...styles.badge, color: draft.leakguardEnabled ? theme.colors.accent : theme.colors.foregroundMuted }}>
+          {draft.leakguardEnabled ? "☑" : "☐"}
+        </Text>
+        <Text style={styles.optionText}>Arm Unjangled Leakguard in every new project</Text>
+      </Pressable>
+      <TextInput
+        style={styles.input}
+        value={draft.leakguardPath}
+        onChangeText={(value) => update("leakguardPath", value)}
+        placeholder="~/.local/share/leakguard/current/bin/leakguard"
+        placeholderTextColor={theme.colors.foregroundMuted}
+        autoCapitalize="none"
+        autoCorrect={false}
+      />
+      <Text style={styles.note}>
+        While on, each new repository's commit and push hooks are armed right after git init, and the orchestrator
+        prompt carries the leak guard rules. Provisioning stops at preflight if the leakguard binary is not at this
+        path.
+      </Text>
+
       <Text style={styles.section}>Agent tools</Text>
       <Pressable
         accessibilityRole="button"
