@@ -75,6 +75,8 @@ function defaults() {
     agentDailyCap: 3,
     leakguardEnabled: false,
     leakguardPath: "~/.local/share/leakguard/current/bin/leakguard",
+    promptTemplate: "",
+    leakguardPromptTemplate: "",
   };
 }
 

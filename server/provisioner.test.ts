@@ -113,6 +113,8 @@ const SETTINGS = {
   agentDailyCap: 3,
   leakguardEnabled: false,
   leakguardPath: "/nonexistent/leakguard",
+  promptTemplate: "",
+  leakguardPromptTemplate: "",
 };
 
 interface Harness {

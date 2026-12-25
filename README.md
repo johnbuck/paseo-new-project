@@ -96,11 +96,23 @@ Settings → Plugins → paseo-new-project → New project.
   repository is armed with Unjangled Leakguard right after `git init`
   (`leakguard install --repo <project> --i-have-approval`), and the orchestrator
   prompt gains a section telling it and its workers to fix guard findings at
-  source, never bypass or disarm the hooks, and escalate exemptions, policy
-  approvals, and pushes. A run with the toggle on fails at preflight when no
+  source, never bypass or disarm the hooks, and escalate exemptions and
+  pushes. A run with the toggle on fails at preflight when no
   executable is at the path, and a failed arm fails the `git init` step, so a
   re-run arms again instead of continuing unguarded. Projects created before the
   toggle was on are not armed retroactively.
+- **Orchestrator prompt** and **Leak guard prompt section** (default: the
+  built-in text): the full prompt every new orchestrator receives, editable in
+  place with a live preview and a reset button. Placeholders:
+  `{{builderProfile}}` (builder profile name), `{{leakguard}}` (the leak guard
+  section, present only while the leak guard is on), `{{provenance}}` (the
+  requesting agent for agent-created projects) and `{{goal}}` (the fenced
+  project goal). The provenance and goal blocks stay generated so untrusted text
+  remains fenced as data; a template that drops their placeholders gets them
+  appended at the end. An empty field means the built-in default, so default
+  improvements keep reaching you until you customise. `orchestrator_prompt`
+  returns the edited text too. Edits apply to orchestrators created after you
+  save; the follow-up goal message sent to an existing orchestrator is fixed.
 - **Agent tools** (default off): see above. While on, every top-level agent
   is offered `new_project` and `orchestrator_prompt`.
 - **Agent tool daily cap** (default 3, clamped to 0–1000): the most projects

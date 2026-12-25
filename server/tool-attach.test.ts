@@ -44,6 +44,8 @@ const DEFAULTS: SettingsValues = {
   agentDailyCap: 3,
   leakguardEnabled: false,
   leakguardPath: "/nonexistent/leakguard",
+  promptTemplate: "",
+  leakguardPromptTemplate: "",
 };
 
 type HookResult = { tools: AgentToolDefinition[] } | void;
@@ -218,6 +220,16 @@ test("orchestrator_prompt carries the leak guard section exactly when the settin
   assert.match(armedResult.text ?? "", /## Leak guard/);
   const plain = await createOrchestratorPromptTool(async () => PROMPT_SETTINGS).execute({}, topLevelContext());
   assert.doesNotMatch(plain.text ?? "", /Leak guard|Leakguard/);
+});
+
+test("orchestrator_prompt returns the operator's custom template", async () => {
+  const tool = createOrchestratorPromptTool(async () => ({
+    ...PROMPT_SETTINGS,
+    template: "Edited prompt for {{builderProfile}}.\n\n{{goal}}",
+  }));
+  const result = await tool.execute({}, topLevelContext());
+  assert.match(result.text ?? "", /^Edited prompt for BMAD Build\./);
+  assert.doesNotMatch(result.text ?? "", /Sub-agents and permissions/);
 });
 
 test("orchestrator_prompt refuses a sub-agent and creates nothing", async () => {

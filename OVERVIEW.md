@@ -36,6 +36,10 @@ defaults are `BMAD Orchestrator` and `BMAD Build`.
   in each new repository right after `git init`, from a configurable binary
   path, and adds leak guard rules to the orchestrator prompt. Provisioning
   stops at preflight if the binary is missing while this is on.
+- Orchestrator prompt: the full prompt and its leak guard section are
+  editable in settings, with placeholders for the builder profile, the leak
+  guard section, provenance and the fenced goal, a live preview, and a reset
+  to the built-in default.
 - Escalation delay: seconds a permission request stays unanswered before the
   plugin reminds the orchestrator once.
 - Agent tools (default off): offers `new_project` and the read-only

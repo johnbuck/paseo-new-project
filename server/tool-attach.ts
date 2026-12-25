@@ -84,6 +84,9 @@ export function createNewProjectTool(start: StartProvisionFn, checkCap: CheckCap
 export interface OrchestratorPromptSettings {
   builderProfile: string;
   leakguard: boolean;
+  /** Operator-edited templates; empty means the built-in defaults. */
+  template?: string;
+  leakguardTemplate?: string;
 }
 
 export function createOrchestratorPromptTool(loadPromptSettings: () => Promise<OrchestratorPromptSettings>): AgentToolDefinition {
@@ -99,11 +102,11 @@ export function createOrchestratorPromptTool(loadPromptSettings: () => Promise<O
       if (context.agent.parentAgentId !== null) {
         return NOT_TOP_LEVEL("orchestrator_prompt");
       }
-      const { builderProfile, leakguard } = await loadPromptSettings();
+      const promptSettings = await loadPromptSettings();
       const text = orchestratorPrompt(
         input.goal === undefined
-          ? { builderProfile, leakguard }
-          : { builderProfile, leakguard, goal: input.goal, goalSource: "agent" },
+          ? promptSettings
+          : { ...promptSettings, goal: input.goal, goalSource: "agent" },
       );
       return { text };
     },

@@ -19,6 +19,8 @@ const SETTINGS: SettingsValues = {
   agentDailyCap: 3,
   leakguardEnabled: false,
   leakguardPath: "/nonexistent/leakguard",
+  promptTemplate: "",
+  leakguardPromptTemplate: "",
 };
 
 /** Minimal PaseoApi fake: enough of config/workspaces/agents for one provision. */
@@ -108,6 +110,42 @@ test("a release slot is called immediately when a job is already running for the
     unblock();
     await settle(provision, "demo");
     assert.equal(released, 2, "the real job released once on settle");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a provision run sends the operator's saved prompt templates, not the defaults", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pnp-svc-"));
+  try {
+    const prompts: string[] = [];
+    const paseo = fakePaseo() as unknown as {
+      workspaces: { ref: (id: string) => { agents: { create: (input: { prompt?: string }) => Promise<{ id: string }> } } };
+    };
+    paseo.workspaces.ref = () => ({
+      agents: {
+        create: async (input) => {
+          prompts.push(input.prompt ?? "");
+          return { id: "agent-1" };
+        },
+      },
+    });
+    const provision = createProvisionService(
+      async () => ({
+        ...SETTINGS,
+        root,
+        promptTemplate: "Custom orchestrator. Builders come from {{builderProfile}}.\n\n{{goal}}",
+      }),
+      {},
+      { exec: new RecordingExec().exec },
+    );
+    provision.start({ name: "demo", goal: "ship it" }, { paseo: paseo as never });
+    const status = await settle(provision, "demo");
+    assert.equal(status.state, "complete", status.message ?? "");
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0]!, /^Custom orchestrator\. Builders come from BMAD Build\./);
+    assert.match(prompts[0]!, /ship it/);
+    assert.doesNotMatch(prompts[0]!, /Sub-agents and permissions/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

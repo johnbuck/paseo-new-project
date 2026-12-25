@@ -3,6 +3,7 @@ import { usePaseo, useSettings } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { settings, type SettingsValues } from "../shared/settings";
+import { DEFAULT_LEAKGUARD_TEMPLATE, DEFAULT_PROMPT_TEMPLATE, orchestratorPrompt } from "../shared/prompts";
 import { FieldLabel } from "./ui";
 
 type MaybeError = string | null;
@@ -22,6 +23,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const [savedAt, setSavedAt] = useState<MaybeError>(null);
   const [delayText, setDelayText] = useState<DelayText>(null);
   const [capText, setCapText] = useState<CapText>(null);
+  const [showPreview, setShowPreview] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -87,6 +89,29 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
       error: { color: theme.colors.statusDanger, fontSize: 13, marginTop: 8 } as const,
       ok: { color: theme.colors.statusSuccess, fontSize: 13, marginTop: 8 } as const,
       section: { color: theme.colors.foreground, fontSize: 15, fontWeight: "600", marginTop: 14 } as const,
+      editor: {
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        borderRadius: 8,
+        padding: 10,
+        color: theme.colors.foreground,
+        backgroundColor: theme.colors.surface1,
+        minHeight: layout.compact ? 220 : 320,
+        textAlignVertical: "top" as const,
+        fontSize: 13,
+      } as const,
+      linkRow: { flexDirection: "row" as const, gap: 16, alignItems: "center", marginTop: 6 } as const,
+      link: { color: theme.colors.accent, fontSize: 13 } as const,
+      preview: {
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        borderRadius: 8,
+        padding: 10,
+        color: theme.colors.foreground,
+        backgroundColor: theme.colors.surface1,
+        fontSize: 13,
+        marginTop: 6,
+      } as const,
     }),
     [theme, layout.compact],
   );
@@ -154,6 +179,51 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
       </View>
     );
   }
+
+  function renderTemplateEditor(
+    key: "promptTemplate" | "leakguardPromptTemplate",
+    label: string,
+    fallback: string,
+    note: string,
+  ) {
+    const current = draft;
+    if (!current) return null;
+    // An empty stored value means the built-in default: show the default
+    // text, and store "" again whenever the field matches it exactly.
+    const custom = current[key].trim().length > 0;
+    return (
+      <View key={key}>
+        <Text style={styles.section}>
+          {label} {custom ? "(custom)" : "(default)"}
+        </Text>
+        <TextInput
+          style={styles.editor}
+          value={custom ? current[key] : fallback}
+          onChangeText={(value) => update(key, value === fallback ? "" : value)}
+          multiline
+          scrollEnabled={false}
+          autoCapitalize="none"
+          autoCorrect={false}
+          accessibilityLabel={`${label} text`}
+        />
+        <View style={styles.linkRow}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Reset ${label} to the default`} onPress={() => update(key, "")}>
+            <Text style={styles.link}>Reset to default</Text>
+          </Pressable>
+        </View>
+        <Text style={styles.note}>{note}</Text>
+      </View>
+    );
+  }
+
+  const previewText = showPreview
+    ? orchestratorPrompt({
+        builderProfile: draft.builderProfile,
+        leakguard: draft.leakguardEnabled,
+        template: draft.promptTemplate,
+        leakguardTemplate: draft.leakguardPromptTemplate,
+      })
+    : "";
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={styles.screen}>
@@ -275,6 +345,41 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         How long a plugin-owned sub-agent permission request may stay pending before its orchestrator gets one
         reminder. Minimum 5.
       </Text>
+
+      {renderTemplateEditor(
+        "promptTemplate",
+        "Orchestrator prompt",
+        DEFAULT_PROMPT_TEMPLATE,
+        "The full prompt every new orchestrator receives. Placeholders: {{builderProfile}} is the builder profile name; {{leakguard}} is the leak guard section below, present only while the leak guard is on; {{provenance}} names the requesting agent for agent-created projects; {{goal}} is the fenced project goal. The provenance and goal blocks are generated so untrusted text stays fenced as data; if you remove their placeholders they are added at the end. Changes apply to projects created after you save.",
+      )}
+
+      {renderTemplateEditor(
+        "leakguardPromptTemplate",
+        "Leak guard prompt section",
+        DEFAULT_LEAKGUARD_TEMPLATE,
+        "Inserted at {{leakguard}} while the leak guard toggle is on; ignored while it is off.",
+      )}
+
+      <View style={styles.linkRow}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={showPreview ? "Hide the prompt preview" : "Show the prompt preview"}
+          onPress={() => setShowPreview((value) => !value)}
+        >
+          <Text style={styles.link}>{showPreview ? "Hide preview" : "Preview the prompt"}</Text>
+        </Pressable>
+      </View>
+      {showPreview ? (
+        <Text style={styles.preview} selectable>
+          {previewText}
+        </Text>
+      ) : null}
+      {showPreview ? (
+        <Text style={styles.note}>
+          Built from the unsaved values above with the current builder profile and leak guard toggle, for a project with
+          no goal.
+        </Text>
+      ) : null}
 
       {settingsState.saveError ? <Text style={styles.error}>{settingsState.saveError}</Text> : null}
       {savedAt && !settingsState.saving ? <Text style={styles.ok}>Saved {savedAt}</Text> : null}

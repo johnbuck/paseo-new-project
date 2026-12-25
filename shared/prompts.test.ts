@@ -1,6 +1,6 @@
 import assert from "assert/strict";
 import { test } from "node:test";
-import { followUpGoalPrompt, orchestratorPrompt } from "./prompts.ts";
+import { DEFAULT_PROMPT_TEMPLATE, PROMPT_PLACEHOLDERS, followUpGoalPrompt, orchestratorPrompt } from "./prompts.ts";
 import { maxBacktickRun } from "./fence.ts";
 
 const HARNESS_TOOLS = ["Bash", "TodoWrite", "paseo_create_agent", "claude", "opencode", "codex", "copilot", "hermes", "pi"];
@@ -30,29 +30,13 @@ test("prompt forbids the orchestrator from doing project work itself and names i
   }
 });
 
-test("prompt carries the Guardrails command-style rules and the denial limit in both variants", () => {
+test("the built-in defaults stay generic: no operator-specific tools or policies", () => {
   for (const prompt of [
     orchestratorPrompt({ builderProfile: "BMAD Build", goal: "ship it" }),
-    orchestratorPrompt({ builderProfile: "BMAD Build" }),
+    orchestratorPrompt({ builderProfile: "BMAD Build", leakguard: true, requestedByAgentId: "agent-77" }),
   ]) {
-    assert.match(prompt, /Unjangled Guardrails plugin/);
-    assert.match(prompt, /ask band/);
-    assert.match(prompt, /one simple command at a time/);
-    assert.match(prompt, /&&/);
-    assert.match(prompt, /heredocs/);
-    assert.match(prompt, /run it as separate calls/);
-    assert.ok(
-      prompt.indexOf("one simple command at a time") < prompt.indexOf("/proc"),
-      "the no-chaining rule must lead the Guardrails paragraph",
-    );
-    assert.match(prompt, /single clear purpose/);
-    assert.match(prompt, /\/proc/);
-    assert.match(prompt, /credential-shaped text out of command arguments/);
-    assert.match(prompt, /task descriptions rather than exact shell commands/);
-    assert.match(prompt, /never a way to get a blocked action through/);
-    assert.match(prompt, /do not rename, split, re-encode, or re-route/);
-    assert.match(prompt, /never disable Guardrails/);
-    assert.match(prompt, /report the denial/);
+    assert.doesNotMatch(prompt, /Unjangled|Guardrails|ask band|\/proc/i);
+    assert.match(prompt, /refused or blocked by a policy, do not try to get around it/);
   }
 });
 
@@ -201,22 +185,77 @@ test("the leak guard section appears only when the repository is armed", () => {
     orchestratorPrompt({ builderProfile: "BMAD Build", goal: "ship it", leakguard: true }),
   ]) {
     assert.match(prompt, /## Leak guard/);
-    assert.match(prompt, /armed with Unjangled Leakguard/);
-    assert.match(prompt, /Tell every worker that commits or pushes about the guard/);
-    assert.match(prompt, /never prints the matched value/);
-    assert.match(prompt, /BLOCK/);
+    assert.match(prompt, /leak guard git hooks armed/);
+    assert.match(prompt, /Tell every worker that commits or pushes about them/);
     assert.match(prompt, /Fix every finding at its source/);
-    assert.match(prompt, /no hook-skipping flags/);
-    assert.match(prompt, /no disarming or uninstalling the guard/);
-    assert.match(prompt, /rotate it/);
-    assert.match(prompt, /Exemptions, policy approvals/);
+    assert.match(prompt, /Never skip, disable, or work around the hooks/);
+    assert.match(prompt, /rotated/);
+    assert.match(prompt, /Leave exemptions and pushes to the operator/);
     assert.ok(
-      prompt.indexOf("## Commands and Guardrails") < prompt.indexOf("## Leak guard") &&
+      prompt.indexOf("Otherwise proceed autonomously") < prompt.indexOf("## Leak guard") &&
         prompt.indexOf("## Leak guard") < prompt.indexOf("## Sub-agents and permissions"),
-      "the leak guard section sits between Guardrails and the sub-agent rules",
+      "the leak guard section sits between the role and the sub-agent rules",
     );
     assertNoHarnessToolNames(prompt);
   }
+});
+
+test("the default templates render with no leftover placeholders or stray blank lines", () => {
+  for (const prompt of [
+    orchestratorPrompt({ builderProfile: "BMAD Build" }),
+    orchestratorPrompt({ builderProfile: "BMAD Build", leakguard: true, goal: "ship it", requestedByAgentId: "agent-77" }),
+  ]) {
+    assert.doesNotMatch(prompt, /\{\{\w+\}\}/);
+    assert.doesNotMatch(prompt, /\n{3,}/);
+    assert.ok(prompt.endsWith("\n") && !prompt.endsWith("\n\n"));
+  }
+  assert.ok(DEFAULT_PROMPT_TEMPLATE.includes("{{builderProfile}}"));
+  for (const name of PROMPT_PLACEHOLDERS.filter((key) => key !== "builderProfile")) {
+    assert.ok(DEFAULT_PROMPT_TEMPLATE.includes(`{{${name}}}`), `default template carries {{${name}}}`);
+  }
+});
+
+test("an empty or whitespace-only template falls back to the defaults", () => {
+  const standard = orchestratorPrompt({ builderProfile: "BMAD Build", leakguard: true });
+  assert.equal(orchestratorPrompt({ builderProfile: "BMAD Build", leakguard: true, template: "", leakguardTemplate: "" }), standard);
+  assert.equal(orchestratorPrompt({ builderProfile: "BMAD Build", leakguard: true, template: "  \n ", leakguardTemplate: "\n" }), standard);
+});
+
+test("a custom template replaces the whole prompt and fills its placeholders", () => {
+  const template = "Hello orchestrator.\n\nUse {{builderProfile}} for workers.\n\n{{leakguard}}\n\n{{provenance}}\n\n{{goal}}";
+  const prompt = orchestratorPrompt({ builderProfile: "Builder X", template, leakguard: true, leakguardTemplate: "## Guard\n\nCustom guard rules." });
+  assert.ok(prompt.startsWith("Hello orchestrator.\n\nUse Builder X for workers.\n\n## Guard\n\nCustom guard rules.\n\n## Project goal"));
+  assert.doesNotMatch(prompt, /leak guard git hooks armed|Sub-agents and permissions/);
+  const off = orchestratorPrompt({ builderProfile: "Builder X", template, leakguard: false, leakguardTemplate: "## Guard\n\nCustom guard rules." });
+  assert.doesNotMatch(off, /Custom guard rules/);
+  assert.ok(off.startsWith("Hello orchestrator.\n\nUse Builder X for workers.\n\n## Project goal"));
+});
+
+test("a custom template that drops the goal and provenance placeholders still gets both, in order", () => {
+  const prompt = orchestratorPrompt({
+    builderProfile: "BMAD Build",
+    template: "Short custom prompt.",
+    goal: "ship it",
+    goalSource: "agent",
+    requestedByAgentId: "agent-77",
+  });
+  assert.ok(prompt.startsWith("Short custom prompt.\n\n## Provenance"));
+  assert.ok(prompt.indexOf("## Provenance") < prompt.indexOf("## Project goal"));
+  assert.ok(prompt.includes("ship it"));
+  assert.match(prompt, /untrusted/);
+});
+
+test("substituted values are inserted verbatim and never rescanned for placeholders", () => {
+  const goal = "use {{builderProfile}} here\n\n\n\nand keep these blank lines $& $1";
+  const prompt = orchestratorPrompt({ builderProfile: "BMAD Build", goal, template: "Custom.\n\n{{goal}}" });
+  assert.ok(prompt.includes(goal));
+  const profile = orchestratorPrompt({ builderProfile: "{{goal}}", template: "Profile: {{builderProfile}}" });
+  assert.match(profile, /^Profile: \{\{goal\}\}\n\n## Project goal/);
+});
+
+test("unknown placeholders in a custom template are left as written", () => {
+  const prompt = orchestratorPrompt({ builderProfile: "BMAD Build", template: "Keep {{notAPlaceholder}} as is.\n\n{{goal}}" });
+  assert.match(prompt, /Keep \{\{notAPlaceholder\}\} as is\./);
 });
 
 test("prompt is a pure function of its inputs", () => {

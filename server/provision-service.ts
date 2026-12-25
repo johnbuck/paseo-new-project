@@ -104,7 +104,15 @@ export function createProvisionService(
             sdk,
             pathEnv: process.env.PATH ?? "",
             buildPrompt: ({ builderProfile, goal, goalSource, requestedByAgentId, leakguard }) =>
-              orchestratorPrompt({ builderProfile, goal, goalSource, requestedByAgentId, leakguard }),
+              orchestratorPrompt({
+                builderProfile,
+                goal,
+                goalSource,
+                requestedByAgentId,
+                leakguard,
+                template: settings.promptTemplate,
+                leakguardTemplate: settings.leakguardPromptTemplate,
+              }),
             onStep: report,
             onOwnedAgent: hooks.onOwnedAgent,
           });

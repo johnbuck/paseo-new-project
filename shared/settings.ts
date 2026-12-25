@@ -19,6 +19,12 @@ export const settingsSchema = z.object({
   // provisioning fails at preflight when this is on and the binary is missing.
   leakguardEnabled: z.boolean().default(false),
   leakguardPath: z.string().min(1).default("~/.local/share/leakguard/current/bin/leakguard"),
+  // Operator-edited orchestrator prompt. Empty means the built-in default, so
+  // improvements to the default keep reaching anyone who has not customised.
+  promptTemplate: z.string().max(50000).default(""),
+  // Operator-edited leak guard section, inserted at {{leakguard}} while the
+  // leak guard toggle is on. Empty means the built-in default.
+  leakguardPromptTemplate: z.string().max(20000).default(""),
 });
 
 export type SettingsValues = z.output<typeof settingsSchema>;
