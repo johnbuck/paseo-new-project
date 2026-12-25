@@ -9,6 +9,21 @@ export type ValidateNameResult = { ok: true; name: string } | { ok: false; error
 
 const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 
+/**
+ * Turns a display name ("Demo Web App") into the directory slug
+ * ("demo-web-app"). Already-valid slugs pass through unchanged; the
+ * result still goes through validateName, so an all-symbol name fails there.
+ */
+export function toProjectSlug(name: string): string {
+  return name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[-._]+|[-._]+$/g, "");
+}
+
 export function validateName(name: string): ValidateNameResult {
   if (name.length === 0) return { ok: false, error: "name is empty" };
   if (name.length > MAX_NAME_LENGTH) {

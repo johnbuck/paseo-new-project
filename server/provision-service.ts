@@ -5,6 +5,7 @@ import { JobRegistry, type JobStatus } from "./jobs.ts";
 import { shellFreeExec } from "./exec.ts";
 import { runProvision, type ExecFn, type ProvisionerSdk } from "./provisioner.ts";
 import { applyDevOverrides, expandHome } from "./settings-resolve.ts";
+import { toProjectSlug } from "./validate.ts";
 
 export function adaptSdk(paseo: PaseoApi): ProvisionerSdk {
   return {
@@ -89,12 +90,15 @@ export function createProvisionService(
   return {
     start(input, deps) {
       const sdk = adaptSdk(deps.paseo);
-      const { job, existed } = registry.start(input.name, async (report) => {
+      const displayName = input.name.trim();
+      const slug = toProjectSlug(displayName);
+      const { job, existed } = registry.start(slug, async (report) => {
         try {
           const settings = await loadResolvedSettings(loadSettings);
           report("mkdir");
           const result = await runProvision({
-            name: input.name,
+            name: slug,
+            title: displayName !== slug ? displayName : undefined,
             goal: input.goal,
             goalSource: input.goalSource ?? "operator",
             source: input.source,
@@ -138,7 +142,7 @@ export function createProvisionService(
     },
     status(query) {
       if (query.jobId) return registry.get(query.jobId);
-      if (query.name) return registry.latestForName(query.name);
+      if (query.name) return registry.latestForName(toProjectSlug(query.name.trim()));
       return undefined;
     },
   };

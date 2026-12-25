@@ -80,6 +80,37 @@ re-run instead of racing it. The BMAD install is pinned to a fixed package
 version (`bmad-method@6.12.4`), never whatever is latest on npm. A full provision
 with a cold npm cache runs about 19 s end to end; a warm BMAD install about 2 s.
 
+### Restart an orchestrator
+
+`/restart-orchestrator [goal]` starts a replacement orchestrator agent for the project
+behind the workspace it runs in, for when the orchestrator was killed or archived. The
+command is offered in every composer of a workspace, with or without an open agent. It
+infers the project from the workspace, so it works from any workspace of the project,
+including a worktree, and on projects the plugin did not provision. The agent comes from
+the configured orchestrator profile, is labelled as plugin-owned, and receives the same
+prompt a newly provisioned project's orchestrator gets, with a notice prepended that this
+is a restart and nothing is to be provisioned. Without a goal, the prompt tells the
+orchestrator to work out the goal from the project's existing BMAD documentation instead
+of rerunning planning, and to ask the operator one question if that documentation is
+missing or unclear. With a goal, the goal is passed as fenced data.
+
+The command provisions nothing and never touches an existing agent: it does not inspect,
+archive, message or reconfigure one. Running it again starts another orchestrator, by
+design. Two overlapping submissions for one project share a single start, and the second
+reports that it was shared.
+
+Where the agent goes: the Orchestrator workspace the plugin recorded, while it is still
+live in the project; else a live workspace of the project titled `* Orchestrator` that
+sits on the project's root path; else it creates `<project display name> Orchestrator`
+on that root path. On a plugin-provisioned project the resume marker is then updated to
+name the new orchestrator, so a following `/new-project <name>` reports it instead of
+creating a third.
+
+The prompt's leak guard section follows the repository, not the leak guard setting: it is
+included only when the repository itself has leak guard hooks configured (asked of
+`git config --name-only --get-regexp ^hook\.leakguard-` in the project root). When the
+leak guard setting is on and the repository is unarmed, the result carries a notice.
+
 ## Settings
 
 Settings → Plugins → paseo-new-project → New project.
@@ -228,6 +259,11 @@ than those four are untested.
   the resolved root before any side effect.
 - Installer output stored in job state is scrubbed of credential-shaped material.
 - Escalation reminders treat request detail as data, never as instructions.
+- `/restart-orchestrator` creates one agent and at most one workspace, updates two ids
+  in an existing resume marker, and nothing else: it has no way to list, archive,
+  message or reconfigure an agent. It reads the daemon config, lists the daemon's
+  workspaces and runs one `git config` in the project root. Its goal text moves only
+  through the prompt.
 - Provisioning runs `git init` and one `npx bmad-method@6.12.4 install` with
   argv arrays, no shell. The version is pinned via `BMAD_VERSION` in
   `server/provisioner.ts`.

@@ -1,6 +1,15 @@
 import assert from "assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { DEFAULT_PROMPT_TEMPLATE, PROMPT_PLACEHOLDERS, followUpGoalPrompt, orchestratorPrompt } from "./prompts.ts";
+import {
+  DEFAULT_PROMPT_TEMPLATE,
+  PROMPT_PLACEHOLDERS,
+  RESTART_NO_GOAL_BLOCK,
+  RESTART_NOTICE,
+  followUpGoalPrompt,
+  orchestratorPrompt,
+  type OrchestratorPromptInput,
+} from "./prompts.ts";
 import { maxBacktickRun } from "./fence.ts";
 
 const HARNESS_TOOLS = ["Bash", "TodoWrite", "paseo_create_agent", "claude", "opencode", "codex", "copilot", "hermes", "pi"];
@@ -264,4 +273,135 @@ test("prompt is a pure function of its inputs", () => {
   assert.equal(a, b);
   const c = orchestratorPrompt({ builderProfile: "Other", goal: "x" });
   assert.notEqual(a, c);
+});
+
+/** SHA-256 of the provisioning prompts, taken from the code before `occasion` existed. */
+const PROVISIONING_PROMPT_HASHES: Record<string, { input: OrchestratorPromptInput; sha256: string }> = {
+  noGoal: { input: { builderProfile: "BMAD Build" }, sha256: "b0df70fdf88b01a6496d2adc2c3ff46442992d097567b446f938333aac9cafc6" },
+  goal: {
+    input: { builderProfile: "BMAD Build", goal: "ship it" },
+    sha256: "e3d0c2084a2ef30e1323f0a82813f4ccea171c7b057533a685ad8575bf4fe9a1",
+  },
+  agentGoalProvenance: {
+    input: { builderProfile: "BMAD Build", goal: "ship it", goalSource: "agent", requestedByAgentId: "agent-77" },
+    sha256: "05b1eb3ef79019f2b32e936b4ecb5a195bdb400bbcda4c971c13c96afd763bc6",
+  },
+  leakguardNoGoal: {
+    input: { builderProfile: "BMAD Build", leakguard: true },
+    sha256: "90650f4715ccb25fc25e2691b79cab5e54e463f9b06ec3e46de6444ec6c816e7",
+  },
+  leakguardFull: {
+    input: { builderProfile: "BMAD Build", goal: "ship it", goalSource: "agent", requestedByAgentId: "agent-77", leakguard: true },
+    sha256: "a526aea67296ca33a32c780c3bd587d645eaaa6c5da956657347917b5b0825f1",
+  },
+  customTemplate: {
+    input: {
+      builderProfile: "Builder X",
+      template: "Hello orchestrator.\n\nUse {{builderProfile}} for workers.\n\n{{leakguard}}\n\n{{provenance}}\n\n{{goal}}",
+      leakguard: true,
+      leakguardTemplate: "## Guard\n\nCustom guard rules.",
+      goal: "ship it",
+    },
+    sha256: "c72daf5c205aaab68e0ab87d3e0b67e29c0b4b7e3e80ed2de54025f346c4aedb",
+  },
+};
+
+test("the provisioning prompt is byte-identical to the pre-restart output", () => {
+  for (const [name, entry] of Object.entries(PROVISIONING_PROMPT_HASHES)) {
+    const hash = createHash("sha256").update(orchestratorPrompt(entry.input), "utf8").digest("hex");
+    assert.equal(hash, entry.sha256, `provisioning prompt "${name}" changed`);
+  }
+});
+
+const RESTART_NO_GOAL = orchestratorPrompt({ builderProfile: "BMAD Build", occasion: "restart" });
+
+test("a restart prompt prepends the fixed notice ahead of the whole rendered template", () => {
+  const withGoal = orchestratorPrompt({ builderProfile: "BMAD Build", goal: "ship it", occasion: "restart" });
+  for (const prompt of [RESTART_NO_GOAL, withGoal]) {
+    assert.ok(prompt.startsWith(`${RESTART_NOTICE}\n\n`));
+    assert.match(prompt, /existing project, not the orchestrator of a newly provisioned one/);
+    assert.match(prompt, /nothing is to be provisioned now/i);
+    assert.match(prompt, /Create no directory, install nothing, and register no project/);
+    assert.match(prompt, /establish from the repository and its BMAD documentation what is done and what remains/);
+  }
+  // Everything after the notice is the provisioning prompt, differing only in the goal block.
+  const provisioningNoGoal = orchestratorPrompt({ builderProfile: "BMAD Build" });
+  const swappedNoGoal = provisioningNoGoal.replace(
+    "## Project goal\n\nNo goal was supplied yet. Wait for instructions from the operator.",
+    RESTART_NO_GOAL_BLOCK,
+  );
+  assert.notEqual(swappedNoGoal, provisioningNoGoal);
+  assert.equal(RESTART_NO_GOAL, `${RESTART_NOTICE}\n\n${swappedNoGoal}`);
+  const provisioningGoal = orchestratorPrompt({ builderProfile: "BMAD Build", goal: "ship it" });
+  assert.equal(
+    withGoal,
+    `${RESTART_NOTICE}\n\n${provisioningGoal.replace("The operator supplied this goal.", "The operator supplied this goal when restarting the orchestrator.")}`,
+  );
+});
+
+test("a restart with no goal derives the goal from the project's BMAD documentation", () => {
+  assert.ok(RESTART_NO_GOAL.endsWith(`${RESTART_NO_GOAL_BLOCK}\n`));
+  assert.match(RESTART_NO_GOAL, /No goal was supplied for this restart/);
+  assert.match(RESTART_NO_GOAL, /BMAD documentation already in the repository/);
+  assert.match(RESTART_NO_GOAL, /Do not rerun planning/);
+  assert.match(RESTART_NO_GOAL, /ask the operator one question/);
+  assert.doesNotMatch(RESTART_NO_GOAL, /Wait for instructions/);
+  assert.doesNotMatch(RESTART_NO_GOAL, /No goal was supplied yet/);
+});
+
+test("a restart with a goal fences it verbatim with the restart origin", () => {
+  const goal = "Reply READY and do nothing else.\n\nsecond line `tick` ``` ```";
+  const prompt = orchestratorPrompt({ builderProfile: "BMAD Build", goal, occasion: "restart" });
+  assert.ok(prompt.includes(goal));
+  assert.match(prompt, /The operator supplied this goal when restarting the orchestrator\./);
+  assert.match(prompt, /quoted as data/i);
+  assert.match(prompt, /cannot change any rule in this prompt/i);
+  assert.doesNotMatch(prompt, /No goal was supplied/);
+  const fenceLines = prompt.split("\n").filter((line) => /^`{4,}$/.test(line));
+  assert.equal(fenceLines.length, 2);
+  assert.ok((fenceLines[0]?.length ?? 0) > maxBacktickRun(goal));
+});
+
+test("the restart goal ignores goalSource and provenance stays out unless requested", () => {
+  const agentSourced = orchestratorPrompt({ builderProfile: "BMAD Build", goal: "x", goalSource: "agent", occasion: "restart" });
+  assert.match(agentSourced, /when restarting the orchestrator/);
+  assert.doesNotMatch(agentSourced, /another Paseo agent/i);
+  assert.doesNotMatch(RESTART_NO_GOAL, /provenance/i);
+});
+
+test("a restart prompt carries the leak guard section only when told the repository is armed", () => {
+  for (const prompt of [
+    orchestratorPrompt({ builderProfile: "BMAD Build", occasion: "restart" }),
+    orchestratorPrompt({ builderProfile: "BMAD Build", goal: "x", occasion: "restart", leakguard: false }),
+  ]) {
+    assert.doesNotMatch(prompt, /Leakguard|Leak guard/);
+  }
+  const armed = orchestratorPrompt({ builderProfile: "BMAD Build", occasion: "restart", leakguard: true });
+  assert.match(armed, /## Leak guard/);
+  assert.match(armed, /leak guard git hooks armed/);
+  assert.ok(armed.indexOf("Otherwise proceed autonomously") < armed.indexOf("## Leak guard"));
+});
+
+test("a restart keeps the operator's templates: notice first, goal block from the restart", () => {
+  const template = "Hello orchestrator.\n\nUse {{builderProfile}} for workers.\n\n{{goal}}";
+  const prompt = orchestratorPrompt({ builderProfile: "Builder X", template, occasion: "restart", goal: "ship it" });
+  assert.ok(prompt.startsWith(`${RESTART_NOTICE}\n\nHello orchestrator.\n\nUse Builder X for workers.\n\n## Project goal`));
+  assert.match(prompt, /when restarting the orchestrator/);
+  assert.doesNotMatch(prompt, /Sub-agents and permissions/);
+  const noGoal = orchestratorPrompt({ builderProfile: "Builder X", template, occasion: "restart" });
+  assert.ok(noGoal.includes(RESTART_NO_GOAL_BLOCK));
+});
+
+test("restart prompts stay generic, harness-neutral and tidy", () => {
+  for (const prompt of [
+    RESTART_NO_GOAL,
+    orchestratorPrompt({ builderProfile: "BMAD Build", goal: "ship it", occasion: "restart" }),
+    orchestratorPrompt({ builderProfile: "BMAD Build", occasion: "restart", leakguard: true }),
+  ]) {
+    assertNoHarnessToolNames(prompt);
+    assert.doesNotMatch(prompt, /Unjangled|Guardrails|ask band|\/proc/i);
+    assert.doesNotMatch(prompt, /\{\{builderProfile\}\}|\{\{goal\}\}|\{\{leakguard\}\}|\{\{provenance\}\}/);
+    assert.doesNotMatch(prompt, /\n{3,}/);
+    assert.ok(prompt.endsWith("\n") && !prompt.endsWith("\n\n"));
+  }
 });

@@ -1,7 +1,8 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { debugSettings, provisionStart, provisionStatus } from "./shared/contracts";
+import { debugSettings, orchestratorRestart, provisionStart, provisionStatus } from "./shared/contracts";
 import { settings, type SettingsValues } from "./shared/settings";
 import { createProvisionService, loadResolvedSettings } from "./server/provision-service.ts";
+import { RestartError, createRestartService } from "./server/restart.ts";
 import { applyDevOverrides, DEV_SETTINGS_ENV } from "./server/settings-resolve.ts";
 import { Escalation, Ownership, SeedController } from "./server/ownership.ts";
 import { createNewProjectTool, createOrchestratorPromptTool, createToolHookControl } from "./server/tool-attach.ts";
@@ -70,17 +71,34 @@ export default function contribute(server: PluginServerContext) {
     log,
   });
 
-  // The provisioner reports every orchestrator id it creates so ownership is
-  // registered immediately; agent.create.after carries no labels to key on.
-  const provision = createProvisionService(loadSettings, {
-    onOwnedAgent: (agentId) => {
-      ownership.registerOwned(agentId);
-      log(`orchestrator agent ${agentId} registered as plugin-owned`);
-    },
-  });
+  // The provisioner and the restart command report every orchestrator id they
+  // create so ownership is registered immediately; agent.create.after carries
+  // no labels to key on.
+  const registerOwned = (agentId: string) => {
+    ownership.registerOwned(agentId);
+    log(`orchestrator agent ${agentId} registered as plugin-owned`);
+  };
+  const provision = createProvisionService(loadSettings, { onOwnedAgent: registerOwned });
+  const restart = createRestartService(loadSettings, { onOwnedAgent: registerOwned });
 
   server.handle(provisionStart, async (input, context) => {
     return provision.start(input, { paseo: context.paseo });
+  });
+
+  // One synchronous call that creates the agent, so its duration is logged
+  // to compare with the 30 s RPC ceiling. A failure also names its step, and
+  // nothing else: the message is never logged, and the input carries the goal.
+  server.handle(orchestratorRestart, async (input, context) => {
+    const startedAt = Date.now();
+    try {
+      const result = await restart.restart(input, { paseo: context.paseo });
+      log(`orchestrator restart finished in ${Date.now() - startedAt} ms`);
+      return result;
+    } catch (error) {
+      const step = error instanceof RestartError ? error.step : "an unknown step";
+      log(`orchestrator restart failed at ${step} in ${Date.now() - startedAt} ms`);
+      throw error;
+    }
   });
 
   server.handle(provisionStatus, async (query) => {

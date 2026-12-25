@@ -43,7 +43,7 @@ export function createNewProjectTool(start: StartProvisionFn, checkCap: CheckCap
     description:
       "Provision a new project: directory with git and an unattended BMAD install, a registered Paseo project, an Orchestrator workspace titled with the project name, and a started orchestrator agent. Safe to re-run for the same name. Subject to a per-day cap on agent-created projects. Returns a job id; the job keeps running after this call.",
     input: z.object({
-      name: z.string().min(1).describe("Project name: lowercase, digits, dot, underscore or dash; starts with a letter or digit"),
+      name: z.string().min(1).describe("Project name; spaces and capitals are fine, the directory uses a lowercase slug of it (e.g. \"Demo Web App\" -> demo-web-app)"),
       goal: z.string().optional().describe("Optional first goal for the orchestrator"),
     }),
     execute: async (input, context) => {

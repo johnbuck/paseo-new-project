@@ -1,7 +1,9 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { provisionStart } from "./shared/contracts";
+import { orchestratorRestart, provisionStart } from "./shared/contracts";
 import { NewProjectForm } from "./client/new-project-form";
 import { ProvisionStatusScreen } from "./client/provision-status";
+import { RestartResultScreen } from "./client/restart-result";
+import { writeRestartParams } from "./client/restart-params";
 import { SettingsScreen } from "./client/settings-screen";
 import { setOpenScreenHandler } from "./client/nav";
 
@@ -19,6 +21,12 @@ export default function contribute(client: PluginClientContext) {
     title: (params) =>
       typeof params.name === "string" && params.name ? `Provision: ${params.name}` : "Provision status",
     Component: ProvisionStatusScreen,
+  });
+
+  client.addScreen({
+    id: "pnp-restart",
+    title: "Restart orchestrator",
+    Component: RestartResultScreen,
   });
 
   client.addSettingsScreen({
@@ -70,6 +78,22 @@ export default function contribute(client: PluginClientContext) {
           ? { screenId: "pnp-status", params: { name, notice: "existed" } }
           : { screenId: "pnp-status", params: { name } },
       );
+    },
+  });
+
+  // Starts a replacement orchestrator in the project behind the workspace the
+  // command runs in. Provisions nothing and never touches an existing agent.
+  client.addSlashCommand({
+    name: "restart-orchestrator",
+    description: "Start a replacement orchestrator agent for this project (optional goal)",
+    argumentHint: "[goal]",
+    context: "workspace",
+    async onSubmit({ args, workspace, rpc, openScreen }) {
+      const goal = args.trim();
+      // Deliberately no try/catch: a rejection reaches the composer's own
+      // error surface, which shows the handler's message.
+      const result = await rpc(orchestratorRestart, goal ? { workspaceId: workspace.id, goal } : { workspaceId: workspace.id });
+      openScreen({ screenId: "pnp-restart", params: writeRestartParams(result) });
     },
   });
 

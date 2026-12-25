@@ -19,6 +19,10 @@ never answers permission requests itself: Paseo already delivers a sub-agent's
 pending request to its parent agent, and the plugin only adds an optional
 delayed reminder to the orchestrator if a request is still pending.
 
+`/restart-orchestrator [goal]` starts a replacement orchestrator for the project
+behind the workspace it runs in, with the standard prompt rendered for a restart.
+It provisions nothing and never touches an existing agent.
+
 ## Setup
 
 Requires Paseo 0.15.0 or newer. `git` and `npx` must be on the daemon's PATH.
@@ -53,6 +57,14 @@ defaults are `BMAD Orchestrator` and `BMAD Build`.
   create through `new_project`, counted from the resume markers under the
   root so reloads and restarts reset nothing. 0 turns agent-created projects
   off; the slash command and Command Center form are never capped.
+- Restart orchestrator: `/restart-orchestrator [goal]` in any workspace's
+  composer starts a fresh orchestrator agent for that project from the
+  configured profile. Without a goal the orchestrator is told to derive the
+  goal from the project's existing BMAD documentation. The agent goes to the
+  project's Orchestrator workspace, or one is created on the project root. It
+  creates nothing else and never inspects, archives, messages or reconfigures
+  an existing agent; each run adds one orchestrator. Its leak guard section
+  follows the repository's own hooks, not the leak guard setting.
 
 The plugin never allows or denies permission requests and never prints or
 stores secrets.

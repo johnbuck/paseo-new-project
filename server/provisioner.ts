@@ -77,7 +77,14 @@ export interface ProvisionerSdk {
   };
 }
 
-async function listAllPages<T>(fetchPage: (page: SdkPage) => Promise<PageResult<T>>): Promise<T[]> {
+/** The slice of the SDK that starts an agent in an existing workspace. */
+export interface AgentCreateSdk {
+  workspaces: {
+    ref(id: string): { agents: { create(input: WorkspaceAgentCreateInput): Promise<{ id: string }> } };
+  };
+}
+
+export async function listAllPages<T>(fetchPage: (page: SdkPage) => Promise<PageResult<T>>): Promise<T[]> {
   const out: T[] = [];
   let cursor: string | undefined;
   for (;;) {
@@ -136,7 +143,7 @@ export async function toolOnPath(tool: string, pathEnv: string): Promise<boolean
   return false;
 }
 
-function profileName(entry: unknown): string | null {
+export function profileName(entry: unknown): string | null {
   if (typeof entry === "string") return entry;
   if (entry && typeof entry === "object") {
     const profile = entry as AgentProfile;
@@ -182,7 +189,10 @@ export function leakguardArmArgs(target: string): string[] {
 }
 
 export interface ProvisionInput {
+  /** Directory slug (validated). */
   name: string;
+  /** Display name as the operator typed it, when it differs from the slug. */
+  title?: string;
   goal?: string;
   goalSource?: ProvisionGoalSource;
   /** "agent" only when the run came through the agent tool; recorded in the marker. */
@@ -382,7 +392,7 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
         }
         if (!workspaceId) {
           const workspace = await sdk.workspaces.create({
-            title: `${name} Orchestrator`,
+            title: `${input.title ?? name} Orchestrator`,
             source: { kind: "directory", path: target },
           });
           workspaceId = workspace.id;
@@ -422,8 +432,13 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
   return { ok: true, kind: "provisioned", report: `provisioned ${target}`, target };
 }
 
-async function createOrchestrator(input: {
-  sdk: ProvisionerSdk;
+/**
+ * Starts one top-level, plugin-labelled orchestrator in an existing workspace
+ * from the profile as `provider/model`, with its mode, thinking option and
+ * features. The one creation path for every orchestrator the plugin starts.
+ */
+export async function createOrchestrator(input: {
+  sdk: AgentCreateSdk;
   workspaceId: string;
   orchestratorProfile: AgentProfile;
   prompt: string;

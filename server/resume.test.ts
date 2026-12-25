@@ -11,6 +11,7 @@ import {
   markStep,
   planResume,
   readMarker,
+  recordOrchestrator,
   writeInitialMarker,
 } from "./resume.ts";
 import type { ExecFn } from "./provisioner.ts";
@@ -132,6 +133,81 @@ test("firstIncompleteStep walks the ordered list", async () => {
   assert.equal(firstIncompleteStep({ version: 1, steps: { mkdir: true } }), "git-init");
   const complete = Object.fromEntries(STEP_ORDER.map((step) => [step, true]));
   assert.equal(firstIncompleteStep({ version: 1, steps: complete }), null);
+});
+
+test("recordOrchestrator rewrites only the two ids in an existing marker", async () => {
+  const { root, target } = await tempTarget();
+  try {
+    await mkdir(join(target, ".git"), { recursive: true });
+    await writeInitialMarker(
+      target,
+      { mkdir: true, "git-init": true, marker: true, workspace: true },
+      { source: "agent", createdAt: "2026-11-16T10:00:00.000Z", requestedByAgentId: "agent-9" },
+    );
+    await markStep(target, "workspace", { workspaceId: "ws-old", orchestratorAgentId: "agent-old" });
+    const marker = await recordOrchestrator(target, { workspaceId: "ws-4", orchestratorAgentId: "agent-77" });
+    assert.ok(marker);
+    assert.equal(marker.workspaceId, "ws-4");
+    assert.equal(marker.orchestratorAgentId, "agent-77");
+    const read = await readMarker(target);
+    assert.ok(read);
+    assert.equal(read.workspaceId, "ws-4");
+    assert.equal(read.orchestratorAgentId, "agent-77");
+    // Everything else is exactly as it was: no step marked, no provenance touched.
+    assert.deepEqual(read.steps, { mkdir: true, "git-init": true, marker: true, workspace: true });
+    assert.equal(read.steps.orchestrator, undefined);
+    assert.equal(read.source, "agent");
+    assert.equal(read.createdAt, "2026-11-16T10:00:00.000Z");
+    assert.equal(read.requestedByAgentId, "agent-9");
+    assert.equal(read.version, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("recordOrchestrator keeps an in-flight install record and operator provenance intact", async () => {
+  const { root, target } = await tempTarget();
+  try {
+    await mkdir(join(target, ".git"), { recursive: true });
+    await writeInitialMarker(target, { mkdir: true }, { source: "operator", createdAt: "2026-12-25T09:00:00.000Z" });
+    const before = await readMarker(target);
+    await writeFile(join(target, MARKER_PATH), `${JSON.stringify({ ...before, install: { pid: 4242, startedAt: "x" } }, null, 2)}\n`);
+    await recordOrchestrator(target, { workspaceId: "ws-1", orchestratorAgentId: "agent-1" });
+    const read = await readMarker(target);
+    assert.deepEqual(read?.install, { pid: 4242, startedAt: "x" });
+    assert.equal(read?.source, "operator");
+    assert.deepEqual(read?.steps, { mkdir: true });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("recordOrchestrator creates nothing when no marker exists", async () => {
+  const { root, target } = await tempTarget();
+  try {
+    assert.equal(await recordOrchestrator(target, { workspaceId: "ws-1", orchestratorAgentId: "agent-1" }), null);
+    await mkdir(join(target, ".git"), { recursive: true });
+    assert.equal(await recordOrchestrator(target, { workspaceId: "ws-1", orchestratorAgentId: "agent-1" }), null);
+    assert.equal(await readMarker(target), null);
+    await assert.rejects(() => readFile(join(target, MARKER_PATH)));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("recordOrchestrator refuses a corrupt marker and leaves it untouched", async () => {
+  const { root, target } = await tempTarget();
+  try {
+    await mkdir(join(target, ".git"), { recursive: true });
+    await writeFile(join(target, MARKER_PATH), "not json");
+    await assert.rejects(
+      () => recordOrchestrator(target, { workspaceId: "ws-1", orchestratorAgentId: "agent-1" }),
+      /not valid JSON/,
+    );
+    assert.equal(await readFile(join(target, MARKER_PATH), "utf8"), "not json");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("canAdoptCrashGap adopts a bare git init directory", async () => {

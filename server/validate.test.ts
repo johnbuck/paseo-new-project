@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile, readdir } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { validateName, resolveTarget } from "./validate.ts";
+import { validateName, resolveTarget, toProjectSlug } from "./validate.ts";
 
 test("validateName accepts plain lowercase names", () => {
   for (const name of ["demo", "a", "abc123", "a-b_c.d", "pnp-test-integ", "0start"]) {
@@ -187,4 +187,19 @@ test("resolveTarget refuses when root does not exist or is a file", async () => 
   } finally {
     await rm(outer, { recursive: true, force: true });
   }
+});
+
+test("toProjectSlug turns display names into valid slugs", () => {
+  const cases: [string, string][] = [
+    ["Demo Web App", "demo-web-app"],
+    ["  My   Cool_App v2.0 ", "my-cool_app-v2.0"],
+    ["Café Ölné", "cafe-olne"],
+    ["already-a-slug", "already-a-slug"],
+    ["--Leading & trailing!!", "leading-trailing"],
+  ];
+  for (const [input, want] of cases) {
+    assert.equal(toProjectSlug(input), want);
+    assert.equal(validateName(want).ok, true);
+  }
+  assert.equal(validateName(toProjectSlug("!!!")).ok, false);
 });

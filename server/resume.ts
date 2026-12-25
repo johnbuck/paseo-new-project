@@ -62,6 +62,23 @@ async function writeMarkerFile(target: string, marker: Marker): Promise<void> {
   await rename(tmpPath, finalPath);
 }
 
+/**
+ * Point an existing marker at a replacement orchestrator. Only the two ids
+ * change: steps, provenance and any install record are written back as read,
+ * and no marker is ever created here (null when none exists), so a
+ * half-provisioned project never reads as further along than it is.
+ */
+export async function recordOrchestrator(
+  target: string,
+  ids: { workspaceId: string; orchestratorAgentId: string },
+): Promise<Marker | null> {
+  const current = await readMarker(target);
+  if (!current) return null;
+  const marker: Marker = { ...current, ...ids };
+  await writeMarkerFile(target, marker);
+  return marker;
+}
+
 export async function writeInitialMarker(
   target: string,
   completed: Partial<Record<StepName, true>>,

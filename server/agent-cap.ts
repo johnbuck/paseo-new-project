@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { hasMarker, MARKER_PATH, validateName } from "./validate.ts";
+import { hasMarker, MARKER_PATH, toProjectSlug, validateName } from "./validate.ts";
 
 /**
  * Per-day cap on projects created through the agent tool. The count is
@@ -125,8 +125,9 @@ export function createCapGuard(load: () => Promise<CapGuardLoad>, now: () => Dat
         // not a new creation: re-runs create nothing, so they are never
         // capped. Only a validated name is probed, so a hostile name cannot
         // use this as a filesystem existence oracle.
-        const nameCheck = validateName(name);
-        if (nameCheck.ok && (await hasMarker(join(root, name)))) {
+        const slug = toProjectSlug(name.trim());
+        const nameCheck = validateName(slug);
+        if (nameCheck.ok && (await hasMarker(join(root, slug)))) {
           return { allowed: true, count: 0, cap, reserved: false, releaseSlot: () => {} };
         }
         const markerCount = await countAgentProjectsToday(root, now());

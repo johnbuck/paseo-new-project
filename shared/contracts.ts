@@ -44,3 +44,20 @@ export const provisionStatus = defineRpc({
     kind: z.enum(["provisioned", "existing"]).optional(),
   }),
 });
+
+/** Start a replacement orchestrator in the project behind a workspace; one synchronous call. */
+export const orchestratorRestart = defineRpc({
+  name: "orchestrator.restart",
+  input: z.object({
+    workspaceId: z.string().min(1),
+    goal: z.string().optional(),
+  }),
+  output: z.object({
+    agentId: z.string(),
+    workspaceId: z.string(),
+    workspaceTitle: z.string(),
+    projectName: z.string(),
+    notices: z.array(z.string()),
+    shared: z.boolean(),
+  }),
+});
