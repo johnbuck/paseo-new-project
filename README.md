@@ -123,6 +123,51 @@ Settings → Plugins → paseo-new-project → New project.
 - **Escalation delay** (default 120 s, clamped to 5–86400): how long a permission
   request may stay pending before the orchestrator gets one reminder.
 
+### Config example
+
+[`examples/pnp-settings.example.json`](examples/pnp-settings.example.json) is a
+complete settings document with a custom orchestrator prompt and leak guard
+section. The custom prompt adds a "House rules" section and uses every
+placeholder. Its prompt template, unescaped, reads:
+
+```markdown
+You are the orchestrator of a newly provisioned project. Work only through delegation.
+...
+Create builders from the agent profile named "{{builderProfile}}" and say so to each worker when you brief it.
+...
+
+## House rules
+
+Follow the conventions in the repository's AGENTS.md and README.
+Ask the operator before adding a new dependency or service.
+Keep secrets out of files, command arguments, and commit messages.
+
+{{leakguard}}
+
+## Sub-agents
+
+...
+
+{{provenance}}
+
+{{goal}}
+```
+
+Two ways to use it:
+
+- **Settings screen (no restart):** paste the text into the Orchestrator prompt
+  and Leak guard prompt section fields and save.
+- **Settings file:** the daemon stores these settings at
+  `<PASEO_HOME>/plugin-settings/paseo-new-project/pnp-settings.json`
+  (`~/.paseo/...` by default). Back up the existing file, merge in the keys you
+  want, then run `paseo plugin reload paseo-new-project` so the plugin reads it.
+  Keys you leave out take their defaults; a `promptTemplate` or
+  `leakguardPromptTemplate` of `""` means the built-in text.
+
+Keep your own house rules in that settings file rather than in a fork of the
+plugin: the shipped defaults stay generic, and your prompt never has to live in
+source control.
+
 ## How permission handling behaves
 
 The plugin never answers, allows, or denies any permission request; unresolved requests
