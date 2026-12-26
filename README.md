@@ -43,7 +43,8 @@ Three triggers, one provisioner:
 
 1. **Slash command**: `/new-project <name> [goal]` in the composer. The goal keeps its
    internal whitespace, including newlines. If a job for the same name is already
-   running, the new goal is not used and the status screen says so.
+   running, the new goal is not used and the status screen says so. The name is the
+   first word here; for a name with spaces, use the form or the agent tool.
 2. **Command Center**: `⌘K`/`Ctrl+K` → "New project: provision a project" opens a form
    (name and goal); "New project: provision status" reopens status lookup. Command
    Center items need an open workspace: they appear only once a
@@ -89,9 +90,10 @@ with a cold npm cache runs about 19 s end to end; a warm BMAD install about 2 s.
 With **Git host** set to Gitea or GitHub (see Settings), a `remote` step runs right
 after the resume marker and before the BMAD install, so a malformed base address, a
 missing `gh` or a taken name fails in about a second. The repository is named after the
-project's directory slug, which every trigger derives from the name you give: names
-with spaces are accepted and slugged, so "Demo Web App" gives `demo-web-app` for the
-directory, the workspace lookup and the repository alike.
+project's directory slug, which the plugin derives from the name you give: the form
+and the agent tool accept names with spaces, so "Demo Web App" gives `demo-web-app`
+for the directory, the job lookup and the repository alike. The workspace title keeps
+the name as typed.
 
 - **Gitea**: one prompt-free `git ls-remote <address>` with a 20 s timeout. If the
   address already answers, the repository exists and provisioning stops: the plugin

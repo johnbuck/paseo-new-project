@@ -133,7 +133,7 @@ npm test
 npm run typecheck
 ```
 
-Tests are unit tests for the server modules, written for the Node test runner
+Unit tests cover the server, shared and client logic, written for the Node test runner
 (`node --test`, Node 26 native TypeScript). Run `npm test` and
 `npm run typecheck` before installing (`paseo plugin install /path/to/this/checkout`).
 The BMAD installer version is pinned
