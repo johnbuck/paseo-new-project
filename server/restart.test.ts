@@ -38,12 +38,15 @@ const SETTINGS: SettingsValues = {
   leakguardPath: "/nonexistent/leakguard",
   promptTemplate: "",
   leakguardPromptTemplate: "",
+  gitHost: "none",
+  giteaBase: "",
 };
 
 const COMPLETE_STEPS: Partial<Record<StepName, true>> = {
   mkdir: true,
   "git-init": true,
   marker: true,
+  remote: true,
   "bmad-install": true,
   workspace: true,
   orchestrator: true,
@@ -234,7 +237,7 @@ function armedExec(recording: RecordingExec): ExecFn {
 
 async function writeCompleteMarker(h: Harness, ids: { workspaceId: string; orchestratorAgentId: string }) {
   await mkdir(join(h.projectRoot, ".git"), { recursive: true });
-  await writeInitialMarker(h.projectRoot, COMPLETE_STEPS, { source: "operator", createdAt: "2026-12-25T09:00:00.000Z" });
+  await writeInitialMarker(h.projectRoot, COMPLETE_STEPS, { source: "operator", createdAt: "2026-12-25T09:00:00.000Z" }, { host: "none" });
   await recordOrchestrator(h.projectRoot, ids);
 }
 
@@ -625,9 +628,14 @@ test("an incomplete marker gets the agent; its steps stay as they were and the i
   const h = await harness();
   try {
     h.daemon.addWorkspace({ id: "ws-orch", projectId: "proj-demo", title: "Demo Orchestrator", name: "Demo Orchestrator" });
-    const steps: Partial<Record<StepName, true>> = { mkdir: true, "git-init": true, marker: true, "bmad-install": true, workspace: true };
+    const steps: Partial<Record<StepName, true>> = { mkdir: true, "git-init": true, marker: true, remote: true, "bmad-install": true, workspace: true };
     await mkdir(join(h.projectRoot, ".git"), { recursive: true });
-    await writeInitialMarker(h.projectRoot, steps, { source: "agent", createdAt: "2026-12-25T09:00:00.000Z", requestedByAgentId: "agent-9" });
+    await writeInitialMarker(
+      h.projectRoot,
+      steps,
+      { source: "agent", createdAt: "2026-12-25T09:00:00.000Z", requestedByAgentId: "agent-9" },
+      { host: "none" },
+    );
     // Provisioning stopped right after the workspace step: an id, no orchestrator.
     await markStep(h.projectRoot, "workspace", { workspaceId: "ws-orch" });
 

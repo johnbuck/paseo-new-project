@@ -15,6 +15,12 @@ interface ProfileOption {
   name: string;
 }
 
+const GIT_HOSTS = [
+  { id: "none", label: "None" },
+  { id: "gitea", label: "Gitea" },
+  { id: "github", label: "GitHub" },
+] as const;
+
 export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const paseo = usePaseo();
   const settingsState = useSettings(settings);
@@ -220,6 +226,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
     ? orchestratorPrompt({
         builderProfile: draft.builderProfile,
         leakguard: draft.leakguardEnabled,
+        remote: draft.gitHost === "none" ? undefined : draft.gitHost,
         template: draft.promptTemplate,
         leakguardTemplate: draft.leakguardPromptTemplate,
       })
@@ -255,6 +262,44 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         autoCorrect={false}
       />
       <Text style={styles.note}>Comma-separated tool IDs passed to the BMAD installer.</Text>
+
+      <Text style={styles.section}>Git host</Text>
+      {GIT_HOSTS.map((option) => {
+        const selected = draft.gitHost === option.id;
+        return (
+          <Pressable
+            key={option.id}
+            accessibilityRole="button"
+            accessibilityLabel={`Use ${option.label} as the git host for new projects`}
+            style={styles.optionRow}
+            onPress={() => update("gitHost", option.id)}
+          >
+            <Text style={{ ...styles.badge, color: selected ? theme.colors.accent : theme.colors.foregroundMuted }}>
+              {selected ? "●" : "○"}
+            </Text>
+            <Text style={styles.optionText}>{option.label}</Text>
+          </Pressable>
+        );
+      })}
+      <FieldLabel theme={theme}>Gitea base address</FieldLabel>
+      <TextInput
+        style={styles.input}
+        value={draft.giteaBase}
+        onChangeText={(value) => update("giteaBase", value)}
+        placeholder="https://git.example.com/team"
+        placeholderTextColor={theme.colors.foregroundMuted}
+        autoCapitalize="none"
+        autoCorrect={false}
+        accessibilityLabel="Gitea base address"
+      />
+      <Text style={styles.note}>
+        With Gitea or GitHub set, each new project gets an origin remote named after its directory slug; the plugin commits
+        and pushes nothing. Gitea: the base address includes the owner or organisation, the instance must have
+        push-to-create enabled, and the first push creates the repository with the visibility the instance gives
+        push-created repositories. GitHub: the GitHub CLI (gh) must be on the daemon's PATH and logged in; a private,
+        empty repository is created while provisioning. A name already taken on the host stops provisioning at the remote
+        step. No token belongs in these settings.
+      </Text>
 
       <Text style={styles.section}>Leak guard</Text>
       <Pressable
@@ -350,7 +395,7 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
         "promptTemplate",
         "Orchestrator prompt",
         DEFAULT_PROMPT_TEMPLATE,
-        "The full prompt every new orchestrator receives. Placeholders: {{builderProfile}} is the builder profile name; {{leakguard}} is the leak guard section below, present only while the leak guard is on; {{provenance}} names the requesting agent for agent-created projects; {{goal}} is the fenced project goal. The provenance and goal blocks are generated so untrusted text stays fenced as data; if you remove their placeholders they are added at the end. Changes apply to projects created after you save.",
+        "The full prompt every new orchestrator receives. Placeholders: {{builderProfile}} is the builder profile name; {{leakguard}} is the leak guard section below, present only while the leak guard is on; {{remote}} is the remote section, present only while a git host is set; {{provenance}} names the requesting agent for agent-created projects; {{goal}} is the fenced project goal. The provenance and goal blocks are generated so untrusted text stays fenced as data; if you remove their placeholders they are added at the end. Changes apply to projects created after you save.",
       )}
 
       {renderTemplateEditor(
@@ -376,8 +421,8 @@ export function SettingsScreen({ theme, layout }: PluginSurfaceProps) {
       ) : null}
       {showPreview ? (
         <Text style={styles.note}>
-          Built from the unsaved values above with the current builder profile and leak guard toggle, for a project with
-          no goal.
+          Built from the unsaved values above with the current builder profile, leak guard toggle and git host, for a
+          project with no goal.
         </Text>
       ) : null}
 

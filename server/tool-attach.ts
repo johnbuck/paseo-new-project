@@ -41,7 +41,7 @@ export function createNewProjectTool(start: StartProvisionFn, checkCap: CheckCap
     name: "new_project",
     title: "New project",
     description:
-      "Provision a new project: directory with git and an unattended BMAD install, a registered Paseo project, an Orchestrator workspace titled with the project name, and a started orchestrator agent. Safe to re-run for the same name. Subject to a per-day cap on agent-created projects. Returns a job id; the job keeps running after this call.",
+      "Provision a new project: directory with git and an unattended BMAD install, a registered Paseo project, an Orchestrator workspace titled with the project name, and a started orchestrator agent. When a git host is set in the plugin settings, the repository also gets an origin remote on that host, named after the project's directory slug: a private GitHub repository created at provisioning, or a Gitea repository that the first push creates. Nothing is committed or pushed. Safe to re-run for the same name. Subject to a per-day cap on agent-created projects. Returns a job id; the job keeps running after this call.",
     input: z.object({
       name: z.string().min(1).describe("Project name; spaces and capitals are fine, the directory uses a lowercase slug of it (e.g. \"Demo Web App\" -> demo-web-app)"),
       goal: z.string().optional().describe("Optional first goal for the orchestrator"),
@@ -94,7 +94,7 @@ export function createOrchestratorPromptTool(loadPromptSettings: () => Promise<O
     name: "orchestrator_prompt",
     title: "Orchestrator prompt",
     description:
-      "Returns the exact standard prompt a newly provisioned project's orchestrator agent receives, built for the configured builder profile. Read-only: creates nothing and has no side effects. An optional goal returns the goal variant, with the goal marked as supplied by another agent.",
+      "Returns the standard prompt for a newly provisioned project's orchestrator agent, built for the configured builder profile and without the remote section a configured git host adds. Read-only: creates nothing and has no side effects. An optional goal returns the goal variant, with the goal marked as supplied by another agent.",
     input: z.object({
       goal: z.string().optional().describe("Optional project goal for the goal variant of the prompt"),
     }),

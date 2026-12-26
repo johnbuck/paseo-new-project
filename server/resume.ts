@@ -3,9 +3,17 @@ import { join } from "node:path";
 import type { ExecFn } from "./provisioner.ts";
 import { MARKER_PATH } from "./validate.ts";
 
-export type StepName = "mkdir" | "git-init" | "marker" | "bmad-install" | "workspace" | "orchestrator";
+export type StepName = "mkdir" | "git-init" | "marker" | "remote" | "bmad-install" | "workspace" | "orchestrator";
 
-export const STEP_ORDER: StepName[] = ["mkdir", "git-init", "marker", "bmad-install", "workspace", "orchestrator"];
+export const STEP_ORDER: StepName[] = ["mkdir", "git-init", "marker", "remote", "bmad-install", "workspace", "orchestrator"];
+
+export type RemoteHost = "none" | "gitea" | "github";
+
+export interface MarkerRemote {
+  host: RemoteHost;
+  url?: string;
+  created?: boolean;
+}
 
 /** Who triggered provisioning and when; written once, at the first marker write. */
 export interface MarkerProvenance {
@@ -24,6 +32,7 @@ export interface Marker extends MarkerProvenance {
   orchestratorAgentId?: string;
   /** Present only while a BMAD install is in flight; guards against reruns. */
   install?: { pid: number; startedAt: string };
+  remote?: MarkerRemote;
 }
 
 export async function readMarker(target: string): Promise<Marker | null> {
@@ -82,20 +91,32 @@ export async function recordOrchestrator(
 export async function writeInitialMarker(
   target: string,
   completed: Partial<Record<StepName, true>>,
-  provenance?: MarkerProvenance,
+  provenance: MarkerProvenance | undefined,
+  remote: MarkerRemote,
 ): Promise<Marker> {
-  const marker: Marker = { version: 1, steps: { ...completed }, ...(provenance ?? {}) };
+  const marker: Marker = { version: 1, steps: { ...completed }, remote, ...(provenance ?? {}) };
   await writeMarkerFile(target, marker);
   return marker;
 }
 
-export async function markStep(target: string, step: StepName, extra?: Pick<Marker, "workspaceId" | "orchestratorAgentId">): Promise<Marker> {
+export async function markStep(
+  target: string,
+  step: StepName,
+  extra?: Pick<Marker, "workspaceId" | "orchestratorAgentId" | "remote">,
+): Promise<Marker> {
   const current = (await readMarker(target)) ?? { version: 1, steps: {} };
   const marker: Marker = {
     ...current,
     steps: { ...current.steps, [step]: true },
     ...(extra ?? {}),
   };
+  await writeMarkerFile(target, marker);
+  return marker;
+}
+
+export async function planRemote(target: string, host: Exclude<RemoteHost, "none">): Promise<Marker> {
+  const current = (await readMarker(target)) ?? { version: 1, steps: {} };
+  const marker: Marker = { ...current, remote: { host, created: false } };
   await writeMarkerFile(target, marker);
   return marker;
 }
@@ -119,6 +140,7 @@ export async function clearInstallMarker(target: string): Promise<Marker> {
 export function firstIncompleteStep(marker: Marker | null): StepName | null {
   if (!marker) return "mkdir";
   for (const step of STEP_ORDER) {
+    if (step === "remote" && marker.remote === undefined) continue;
     if (!marker.steps[step]) return step;
   }
   return null;

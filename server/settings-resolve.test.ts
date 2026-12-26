@@ -1,7 +1,7 @@
 import assert from "assert/strict";
 import { test } from "node:test";
 import { applyDevOverrides, expandHome } from "./settings-resolve.ts";
-import { settingsSchema } from "../shared/settings.ts";
+import { settingsSchema, type SettingsValues } from "../shared/settings.ts";
 
 test("expandHome expands a bare tilde and tilde paths", () => {
   assert.equal(expandHome("~", "/users/base"), "/users/base");
@@ -64,7 +64,7 @@ test("applyDevOverrides only accepts known setting keys", () => {
   assert.equal(Object.keys(result.values).includes("unexpected"), false);
 });
 
-function defaults() {
+function defaults(): SettingsValues {
   return {
     root: "~/Projects",
     orchestratorProfile: "BMAD Orchestrator",
@@ -77,6 +77,8 @@ function defaults() {
     leakguardPath: "~/.local/share/leakguard/current/bin/leakguard",
     promptTemplate: "",
     leakguardPromptTemplate: "",
+    gitHost: "none",
+    giteaBase: "",
   };
 }
 
@@ -85,4 +87,13 @@ test("settings schema defaults the agent daily cap to 3", () => {
   assert.equal(parsed.agentDailyCap, 3);
   assert.equal(settingsSchema.safeParse({ agentDailyCap: -1 }).success, false);
   assert.equal(settingsSchema.safeParse({ agentDailyCap: 2.5 }).success, false);
+});
+
+test("settings schema defaults the git host to none and refuses any other host", () => {
+  const parsed = settingsSchema.parse({});
+  assert.equal(parsed.gitHost, "none");
+  assert.equal(parsed.giteaBase, "");
+  assert.equal(settingsSchema.safeParse({ gitHost: "gitlab" }).success, false);
+  assert.equal(settingsSchema.safeParse({ gitHost: "Gitea" }).success, false);
+  assert.deepEqual(settingsSchema.parse({ gitHost: "github", giteaBase: "https://git.example.com/team" }).gitHost, "github");
 });

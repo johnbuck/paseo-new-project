@@ -11,9 +11,14 @@ export const shellFreeExec: ExecFn = (file, args, options) =>
     const child = execFile(
       file,
       args,
-      { cwd: options?.cwd, timeout: EXEC_TIMEOUT_MS, maxBuffer: EXEC_MAX_BUFFER },
+      {
+        cwd: options?.cwd,
+        env: options?.env,
+        timeout: options?.timeoutMs ?? EXEC_TIMEOUT_MS,
+        maxBuffer: EXEC_MAX_BUFFER,
+      },
       (error, stdout, stderr) => {
-        if (error) reject(error);
+        if (error) reject(Object.assign(error, { stdout, stderr }));
         else resolve({ stdout, stderr });
       },
     );

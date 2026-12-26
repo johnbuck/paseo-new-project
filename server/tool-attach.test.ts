@@ -46,6 +46,8 @@ const DEFAULTS: SettingsValues = {
   leakguardPath: "/nonexistent/leakguard",
   promptTemplate: "",
   leakguardPromptTemplate: "",
+  gitHost: "none",
+  giteaBase: "",
 };
 
 type HookResult = { tools: AgentToolDefinition[] } | void;
@@ -165,6 +167,12 @@ test("new_project executes for a top-level agent as an agent-source run with pro
   assert.deepEqual(capChecks, ["demo"]);
 });
 
+test("new_project's description says what a configured git host adds, and that nothing is pushed", () => {
+  const tool = createNewProjectTool((() => ({ jobId: "j", existed: false })) as StartProvisionFn, async () => allowCap);
+  assert.match(tool.description, /When a git host is set in the plugin settings, the repository also gets an origin remote on that host, named after the project's directory slug/);
+  assert.match(tool.description, /a private GitHub repository created at provisioning, or a Gitea repository that the first push creates\. Nothing is committed or pushed\./);
+});
+
 test("new_project refuses a sub-agent even if the tool somehow reached it", async () => {
   const starts: unknown[] = [];
   const capChecks: string[] = [];
@@ -199,7 +207,7 @@ test("new_project refuses when the daily cap is reached and starts nothing", asy
 
 const PROMPT_SETTINGS = { builderProfile: DEFAULTS.builderProfile, leakguard: false };
 
-test("orchestrator_prompt returns the exact standard prompt for the configured builder", async () => {
+test("orchestrator_prompt returns the standard prompt for the configured builder", async () => {
   const tool = createOrchestratorPromptTool(async () => PROMPT_SETTINGS);
   const result = await tool.execute({}, topLevelContext());
   assert.equal(result.isError, undefined);

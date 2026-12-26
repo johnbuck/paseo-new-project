@@ -14,6 +14,10 @@ import { maxBacktickRun } from "./fence.ts";
 
 const HARNESS_TOOLS = ["Bash", "TodoWrite", "paseo_create_agent", "claude", "opencode", "codex", "copilot", "hermes", "pi"];
 
+function count(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
+
 function assertNoHarnessToolNames(text: string) {
   for (const tool of HARNESS_TOOLS) {
     const pattern = new RegExp(`\\b${tool.replace(/_/g, "_")}\\b`, "i");
@@ -209,10 +213,84 @@ test("the leak guard section appears only when the repository is armed", () => {
   }
 });
 
+test("the remote section appears once, for the host named, between the leak guard section and the sub-agent rules", () => {
+  for (const prompt of [
+    orchestratorPrompt({ builderProfile: "BMAD Build" }),
+    orchestratorPrompt({ builderProfile: "BMAD Build", goal: "ship it" }),
+    orchestratorPrompt({ builderProfile: "BMAD Build", leakguard: true }),
+  ]) {
+    assert.doesNotMatch(prompt, /## Remote|remote named/i);
+  }
+
+  const gitea = orchestratorPrompt({ builderProfile: "BMAD Build", goal: "ship it", remote: "gitea" });
+  assert.equal(count(gitea, "## Remote"), 1);
+  assert.match(
+    gitea,
+    /This repository has a remote named `origin`\. The repository on Gitea does not exist until the first push to it creates it, with the visibility the Gitea instance gives push-created repositories\./,
+  );
+  assert.doesNotMatch(gitea, /GitHub/);
+
+  const github = orchestratorPrompt({ builderProfile: "BMAD Build", goal: "ship it", remote: "github" });
+  assert.equal(count(github, "## Remote"), 1);
+  assert.match(github, /This repository has a remote named `origin`: a private repository on GitHub that the plugin created for this project\./);
+  assert.doesNotMatch(github, /Gitea/);
+
+  for (const prompt of [gitea, github]) {
+    assert.match(prompt, /Run `git remote -v` for its address\. Pushing to it is outward-facing: it is the operator's decision, not a worker's\./);
+    assert.equal(count(prompt, "Run `git remote -v`"), 1);
+    // A recreated orchestrator gets the same section, possibly long after the
+    // first push, so it states nothing that push makes false.
+    assert.doesNotMatch(prompt, /does not exist yet|empty repository|Nothing has been committed/i);
+    assert.ok(
+      prompt.indexOf("Otherwise proceed autonomously") < prompt.indexOf("## Remote") &&
+        prompt.indexOf("## Remote") < prompt.indexOf("## Sub-agents and permissions"),
+      "the remote section sits between the role and the sub-agent rules",
+    );
+    assert.match(prompt, /## Project goal/);
+    assert.doesNotMatch(prompt, /\{\{\w+\}\}/);
+    assert.doesNotMatch(prompt, /\n{3,}/);
+    assert.ok(prompt.endsWith("\n") && !prompt.endsWith("\n\n"));
+    assertNoHarnessToolNames(prompt);
+    assert.doesNotMatch(prompt, /Unjangled|Guardrails|ask band|\/proc/i);
+  }
+
+  const armed = orchestratorPrompt({ builderProfile: "BMAD Build", leakguard: true, remote: "github" });
+  assert.ok(
+    armed.indexOf("## Leak guard") < armed.indexOf("## Remote") && armed.indexOf("## Remote") < armed.indexOf("## Sub-agents and permissions"),
+    "leak guard, then remote, then the sub-agent rules",
+  );
+});
+
+test("a custom template renders the remote section only through its own placeholder", () => {
+  const without = orchestratorPrompt({ builderProfile: "BMAD Build", template: "Short custom prompt.", remote: "gitea", goal: "ship it" });
+  assert.ok(without.startsWith("Short custom prompt.\n\n## Project goal"));
+  assert.doesNotMatch(without, /## Remote|remote named/i);
+
+  const placed = orchestratorPrompt({
+    builderProfile: "BMAD Build",
+    template: "Custom.\n\n{{remote}}\n\n{{goal}}",
+    remote: "github",
+    goal: "ship it",
+  });
+  assert.ok(placed.startsWith("Custom.\n\n## Remote\n\nThis repository has a remote named `origin`: a private repository on GitHub"));
+  assert.doesNotMatch(placed, /Gitea|Sub-agents and permissions/);
+  assert.match(placed, /\n\n## Project goal/);
+});
+
+test("an absent remote leaves every pinned provisioning prompt byte-identical", () => {
+  for (const [name, entry] of Object.entries(PROVISIONING_PROMPT_HASHES)) {
+    assert.equal(orchestratorPrompt({ ...entry.input, remote: undefined }), orchestratorPrompt(entry.input), name);
+  }
+  const restarted = orchestratorPrompt({ builderProfile: "BMAD Build", goal: "ship it", occasion: "restart" });
+  assert.equal(orchestratorPrompt({ builderProfile: "BMAD Build", goal: "ship it", occasion: "restart", remote: undefined }), restarted);
+});
+
 test("the default templates render with no leftover placeholders or stray blank lines", () => {
   for (const prompt of [
     orchestratorPrompt({ builderProfile: "BMAD Build" }),
     orchestratorPrompt({ builderProfile: "BMAD Build", leakguard: true, goal: "ship it", requestedByAgentId: "agent-77" }),
+    orchestratorPrompt({ builderProfile: "BMAD Build", leakguard: true, goal: "ship it", remote: "gitea", requestedByAgentId: "agent-77" }),
+    orchestratorPrompt({ builderProfile: "BMAD Build", remote: "github" }),
   ]) {
     assert.doesNotMatch(prompt, /\{\{\w+\}\}/);
     assert.doesNotMatch(prompt, /\n{3,}/);

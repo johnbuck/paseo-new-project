@@ -4,8 +4,9 @@ import { mkdtemp, mkdir, rm, readFile, readdir, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { SettingsValues } from "../shared/settings.ts";
 import { runProvision, toolOnPath, type ProvisionerSdk } from "./provisioner.ts";
-import { RecordingExec, type ExecCall } from "./test-helpers.ts";
+import { argMatch, RecordingExec, type ExecCall } from "./test-helpers.ts";
 import { MARKER_PATH } from "./validate.ts";
 
 interface WorkspaceAgentCreateInput {
@@ -103,7 +104,7 @@ export class FakeSdk {
   };
 }
 
-const SETTINGS = {
+const SETTINGS: SettingsValues = {
   root: "",
   orchestratorProfile: "BMAD Orchestrator",
   builderProfile: "BMAD Build",
@@ -115,6 +116,8 @@ const SETTINGS = {
   leakguardPath: "/nonexistent/leakguard",
   promptTemplate: "",
   leakguardPromptTemplate: "",
+  gitHost: "none",
+  giteaBase: "",
 };
 
 interface Harness {
@@ -194,7 +197,7 @@ test("happy path runs steps in order with argv arrays and completes the marker",
     const steps: string[] = [];
     const result = await runProvision(input(h, { onStep: (step: string) => steps.push(step) }));
     assert.equal(result.ok, true, result.ok ? "" : result.error);
-    assert.deepEqual(steps, ["mkdir", "git-init", "marker", "bmad-install", "workspace", "orchestrator"]);
+    assert.deepEqual(steps, ["mkdir", "git-init", "marker", "remote", "bmad-install", "workspace", "orchestrator"]);
 
     const commands = h.exec.calls.map((call: ExecCall) => [call.file, ...call.args]);
     assert.deepEqual(commands[0], ["git", "init"]);
@@ -236,12 +239,471 @@ test("happy path runs steps in order with argv arrays and completes the marker",
       mkdir: true,
       "git-init": true,
       marker: true,
+      remote: true,
       "bmad-install": true,
       workspace: true,
       orchestrator: true,
     });
+    assert.deepEqual(marker.remote, { host: "none" });
     assert.equal(marker.workspaceId, "ws-1");
     assert.equal(marker.orchestratorAgentId, "agent-1");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("host none runs no remote command and the prompt hears no remote", async () => {
+  const h = await harness();
+  try {
+    const prompts: { remote?: string }[] = [];
+    const result = await runProvision(
+      input(h, {
+        buildPrompt: (arg: { remote?: string }) => {
+          prompts.push(arg);
+          return "PROMPT";
+        },
+      }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    if (result.ok) assert.equal(result.report, `provisioned ${join(h.root, "demo")}`);
+    assert.deepEqual(
+      h.exec.calls.map((call: ExecCall) => [call.file, ...call.args.slice(0, 1)]),
+      [["git", "init"], ["npx", "--yes"]],
+    );
+    assert.deepEqual(prompts.map((p) => p.remote), [undefined]);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+const GITEA_BASE = "https://git.example.com/team";
+const GITEA_ADDRESS = `${GITEA_BASE}/demo.git`;
+const GITHUB_ADDRESS = "https://github.com/stub-owner/demo.git";
+const NO_ORIGIN = new Error("error: No such remote 'origin'");
+const NOT_FOUND = new Error("fatal: repository not found");
+const NO_SUCH_REPO = Object.assign(new Error("Command failed: gh api"), { code: 1, stderr: "gh: Not Found (HTTP 404)\n" });
+
+function freeName(exec: RecordingExec): void {
+  exec.answer(argMatch("git", "remote", "get-url"), NO_ORIGIN);
+  exec.answer(argMatch("git", "ls-remote"), NOT_FOUND);
+}
+
+function freeGithubName(exec: RecordingExec): void {
+  exec.answer(argMatch("gh", "api", "user"), { stdout: "stub-owner\n", stderr: "" });
+  exec.answer((file, args) => file === "gh" && args[1]?.startsWith("repos/"), NO_SUCH_REPO);
+  freeName(exec);
+}
+
+const BMAD_INSTALL = (target: string) => [
+  "npx",
+  "--yes",
+  "bmad-method@6.12.4",
+  "install",
+  "--directory",
+  target,
+  "--modules",
+  "bmm",
+  "--tools",
+  "claude-code,opencode,pi,hermes",
+  "--no-shims",
+  "--yes",
+];
+
+const ALL_STEPS = ["mkdir", "git-init", "marker", "remote", "bmad-install", "workspace", "orchestrator"];
+
+test("gitea with a free name sets origin at <giteaBase>/<slug>.git between the marker and the BMAD install", async () => {
+  const h = await harness();
+  try {
+    freeName(h.exec);
+    const steps: string[] = [];
+    const prompts: { remote?: string }[] = [];
+    const result = await runProvision(
+      input(h, {
+        settings: { ...SETTINGS, root: h.root, gitHost: "gitea", giteaBase: `${GITEA_BASE}/` },
+        onStep: (step: string) => steps.push(step),
+        buildPrompt: (arg: { remote?: string }) => {
+          prompts.push(arg);
+          return "PROMPT";
+        },
+      }),
+    );
+    const target = join(h.root, "demo");
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    if (result.ok) assert.equal(result.report, `provisioned ${target}; remote origin -> ${GITEA_ADDRESS}`);
+    assert.deepEqual(steps, ALL_STEPS);
+    assert.deepEqual(h.exec.calls.map((call: ExecCall) => [call.file, ...call.args]), [
+      ["git", "init"],
+      ["git", "remote", "get-url", "origin"],
+      ["git", "ls-remote", GITEA_ADDRESS],
+      ["git", "remote", "add", "origin", GITEA_ADDRESS],
+      BMAD_INSTALL(target),
+    ]);
+    assert.ok(h.exec.calls.every((call: ExecCall) => call.cwd === target && call.shell === undefined));
+    assert.deepEqual(prompts.map((p) => p.remote), ["gitea"]);
+    const marker = JSON.parse(await readFile(join(target, MARKER_PATH), "utf8"));
+    assert.deepEqual(marker.steps, {
+      mkdir: true,
+      "git-init": true,
+      marker: true,
+      remote: true,
+      "bmad-install": true,
+      workspace: true,
+      orchestrator: true,
+    });
+    assert.deepEqual(marker.remote, { host: "gitea", url: GITEA_ADDRESS });
+    assert.equal(h.sdk.workspacesCreated[0]?.title, "demo Orchestrator");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("github with a free name creates a private repository through gh, sets origin and tells the prompt", async () => {
+  const h = await harness();
+  try {
+    freeGithubName(h.exec);
+    const steps: string[] = [];
+    const prompts: { remote?: string }[] = [];
+    const result = await runProvision(
+      input(h, {
+        settings: { ...SETTINGS, root: h.root, gitHost: "github" },
+        onStep: (step: string) => steps.push(step),
+        buildPrompt: (arg: { remote?: string }) => {
+          prompts.push(arg);
+          return "PROMPT";
+        },
+      }),
+    );
+    const target = join(h.root, "demo");
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    if (result.ok) assert.equal(result.report, `provisioned ${target}; remote origin -> ${GITHUB_ADDRESS}`);
+    assert.deepEqual(steps, ALL_STEPS);
+    assert.deepEqual(h.exec.calls.map((call: ExecCall) => [call.file, ...call.args]), [
+      ["git", "init"],
+      ["gh", "api", "user", "--jq", ".login"],
+      ["git", "remote", "get-url", "origin"],
+      ["gh", "api", "repos/stub-owner/demo", "--silent"],
+      ["gh", "repo", "create", "stub-owner/demo", "--private"],
+      ["git", "remote", "add", "origin", GITHUB_ADDRESS],
+      BMAD_INSTALL(target),
+    ]);
+    assert.deepEqual(prompts.map((p) => p.remote), ["github"]);
+    const marker = JSON.parse(await readFile(join(target, MARKER_PATH), "utf8"));
+    assert.deepEqual(marker.remote, { host: "github", url: GITHUB_ADDRESS, created: true });
+    assert.equal(marker.steps.remote, true);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("gitea with a taken name fails at remote, installs nothing, refuses again on a re-run, and installs BMAD once the name is free", async () => {
+  const h = await harness();
+  try {
+    const settings = { ...SETTINGS, root: h.root, gitHost: "gitea" as const, giteaBase: GITEA_BASE };
+    h.exec.answer(argMatch("git", "remote", "get-url"), NO_ORIGIN);
+    h.exec.answer(argMatch("git", "ls-remote"), { stdout: "", stderr: "" });
+    const steps: string[] = [];
+    const failed = await runProvision(input(h, { settings, onStep: (step: string) => steps.push(step) }));
+    assert.equal(failed.ok, false);
+    if (!failed.ok) {
+      assert.equal(failed.step, "remote");
+      assert.match(failed.error, /^a repository already exists at https:\/\/git\.example\.com\/team\/demo\.git; the plugin never adopts an existing repository/);
+    }
+    assert.deepEqual(steps, ["mkdir", "git-init", "marker", "remote"]);
+    assert.equal(h.exec.calls.some((call: ExecCall) => call.file === "npx" || call.args[1] === "add"), false);
+    assert.equal(h.sdk.workspacesCreated.length, 0);
+    const target = join(h.root, "demo");
+    const after = JSON.parse(await readFile(join(target, MARKER_PATH), "utf8"));
+    assert.deepEqual(after.steps, { mkdir: true, "git-init": true, marker: true });
+    assert.deepEqual(after.remote, { host: "gitea" });
+    assert.equal(after.source, "operator");
+
+    // The name is still taken: the re-run refuses again and changes nothing.
+    const refusal = failed.ok ? "" : failed.error;
+    h.exec.calls.length = 0;
+    h.exec.answers = [];
+    h.exec.answer(argMatch("git", "remote", "get-url"), NO_ORIGIN);
+    h.exec.answer(argMatch("git", "ls-remote"), { stdout: "", stderr: "" });
+    const refusedSteps: string[] = [];
+    const refusedAgain = await runProvision(input(h, { settings, onStep: (step: string) => refusedSteps.push(step) }));
+    assert.equal(refusedAgain.ok, false);
+    if (!refusedAgain.ok) {
+      assert.equal(refusedAgain.step, "remote");
+      assert.equal(refusedAgain.error, refusal);
+    }
+    assert.deepEqual(refusedSteps, ["remote"]);
+    assert.equal(h.exec.calls.some((call: ExecCall) => call.file === "npx" || call.args[1] === "add"), false);
+    assert.deepEqual(JSON.parse(await readFile(join(target, MARKER_PATH), "utf8")), after);
+
+    h.exec.calls.length = 0;
+    h.exec.answers = [];
+    freeName(h.exec);
+    const resumed: string[] = [];
+    const prompts: { remote?: string }[] = [];
+    const result = await runProvision(
+      input(h, {
+        settings,
+        onStep: (step: string) => resumed.push(step),
+        buildPrompt: (arg: { remote?: string }) => {
+          prompts.push(arg);
+          return "PROMPT";
+        },
+      }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    if (result.ok) assert.equal(result.report, `provisioned ${target}; remote origin -> ${GITEA_ADDRESS}`);
+    assert.deepEqual(resumed, ["remote", "bmad-install", "workspace", "orchestrator"]);
+    assert.equal(h.exec.calls.filter((call: ExecCall) => call.file === "npx").length, 1);
+    assert.deepEqual(prompts.map((p) => p.remote), ["gitea"]);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("a crash right after the mkdir step still runs the remote step on a later re-run", async () => {
+  const h = await harness();
+  try {
+    const target = join(h.root, "demo");
+    await mkdir(join(target, ".git"), { recursive: true });
+    await writeFile(join(target, MARKER_PATH), JSON.stringify({ version: 1, steps: { mkdir: true }, remote: { host: "gitea" } }));
+    const settings = { ...SETTINGS, root: h.root, gitHost: "gitea" as const, giteaBase: GITEA_BASE };
+    h.exec.answer(argMatch("git", "remote", "get-url"), NO_ORIGIN);
+    h.exec.answer(argMatch("git", "ls-remote"), { stdout: "", stderr: "" });
+
+    const refused = await runProvision(input(h, { settings }));
+    assert.equal(refused.ok, false);
+    if (!refused.ok) assert.equal(refused.step, "remote");
+    const after = JSON.parse(await readFile(join(target, MARKER_PATH), "utf8"));
+    assert.deepEqual(after.steps, { mkdir: true, "git-init": true, marker: true });
+    assert.deepEqual(after.remote, { host: "gitea" });
+
+    h.exec.answers = [];
+    freeName(h.exec);
+    const resumed: string[] = [];
+    const result = await runProvision(input(h, { settings, onStep: (step: string) => resumed.push(step) }));
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    assert.deepEqual(resumed, ["remote", "bmad-install", "workspace", "orchestrator"]);
+    assert.ok(h.exec.calls.some((call: ExecCall) => call.args[1] === "add" && call.args[2] === "origin"));
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("the remote stamp is written at the marker's first write on a fresh run and on an adopted crash gap", async () => {
+  for (const adoptable of [false, true]) {
+    const h = await harness();
+    const lg = await fakeLeakguard();
+    try {
+      const target = join(h.root, "demo");
+      if (adoptable) await mkdir(join(target, ".git"), { recursive: true });
+      h.exec.failOn = lg.path;
+      h.exec.failWith = new Error("exit 2");
+      const result = await runProvision(
+        input(h, { settings: { ...SETTINGS, root: h.root, gitHost: "github", leakguardEnabled: true, leakguardPath: lg.path } }),
+      );
+      assert.equal(result.ok, false);
+      if (!result.ok) assert.equal(result.step, "git-init");
+      const marker = JSON.parse(await readFile(join(target, MARKER_PATH), "utf8"));
+      assert.deepEqual(marker.steps, { mkdir: true });
+      assert.deepEqual(marker.remote, { host: "github" });
+    } finally {
+      await lg.cleanup();
+      await h.cleanup();
+    }
+  }
+});
+
+test("a run resumed after the remote step takes the host and the address from the marker, not the setting", async () => {
+  const h = await harness();
+  try {
+    const target = join(h.root, "demo");
+    await mkdir(join(target, ".git"), { recursive: true });
+    await writeFile(
+      join(target, MARKER_PATH),
+      JSON.stringify({
+        version: 1,
+        steps: { mkdir: true, "git-init": true, marker: true, remote: true, "bmad-install": true },
+        remote: { host: "github", url: GITHUB_ADDRESS, created: true },
+      }),
+    );
+    const prompts: { remote?: string }[] = [];
+    const result = await runProvision(
+      input(h, {
+        buildPrompt: (arg: { remote?: string }) => {
+          prompts.push(arg);
+          return "PROMPT";
+        },
+      }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    if (result.ok) assert.equal(result.report, `provisioned ${target}; remote origin -> ${GITHUB_ADDRESS}`);
+    assert.equal(h.exec.calls.length, 0);
+    assert.deepEqual(prompts.map((p) => p.remote), ["github"]);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("an existing project provisioned before the remote step never gains a remote, whatever the setting says", async () => {
+  const h = await harness();
+  try {
+    const target = join(h.root, "demo");
+    const legacySteps = { mkdir: true, "git-init": true, marker: true, "bmad-install": true, workspace: true, orchestrator: true };
+    await mkdir(join(target, ".git"), { recursive: true });
+    await writeFile(
+      join(target, MARKER_PATH),
+      JSON.stringify({ version: 1, steps: legacySteps, workspaceId: "ws-1", orchestratorAgentId: "agent-1", source: "operator", createdAt: "2026-11-01T09:00:00.000Z" }),
+    );
+    h.sdk.agentStore.push({ id: "agent-1", cwd: target, archivedAt: null });
+    h.sdk.workspaceStore.push({ id: "ws-1", directory: target, archivingAt: null });
+    const settings = { ...SETTINGS, root: h.root, gitHost: "github" as const };
+    const prompts: { remote?: string }[] = [];
+    const buildPrompt = (arg: { remote?: string }) => {
+      prompts.push(arg);
+      return "PROMPT";
+    };
+
+    const reported = await runProvision(input(h, { settings, goal: undefined, buildPrompt }));
+    assert.equal(reported.ok, true, reported.ok ? "" : reported.error);
+    if (reported.ok) {
+      assert.equal(reported.kind, "existing");
+      assert.equal(reported.report, "orchestrator exists and no goal was supplied");
+    }
+    assert.equal(h.exec.calls.length, 0);
+
+    h.sdk.dropAgent("agent-1");
+    const recreated = await runProvision(input(h, { settings, goal: undefined, buildPrompt }));
+    assert.equal(recreated.ok, true, recreated.ok ? "" : recreated.error);
+    assert.equal(h.exec.calls.length, 0);
+    assert.deepEqual(prompts.map((p) => p.remote), [undefined]);
+    const marker = JSON.parse(await readFile(join(target, MARKER_PATH), "utf8"));
+    assert.equal(marker.remote, undefined);
+    assert.deepEqual(marker.steps, legacySteps);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("a project half-provisioned before the remote step resumes past it and stays local only", async () => {
+  const h = await harness();
+  try {
+    const target = join(h.root, "demo");
+    await mkdir(join(target, ".git"), { recursive: true });
+    await writeFile(
+      join(target, MARKER_PATH),
+      JSON.stringify({ version: 1, steps: { mkdir: true, "git-init": true, marker: true, "bmad-install": true } }),
+    );
+    const result = await runProvision(
+      input(h, { settings: { ...SETTINGS, root: h.root, gitHost: "gitea", giteaBase: GITEA_BASE } }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    if (result.ok) assert.equal(result.report, `provisioned ${target}`);
+    assert.equal(h.exec.calls.length, 0);
+    const marker = JSON.parse(await readFile(join(target, MARKER_PATH), "utf8"));
+    assert.equal(marker.remote, undefined);
+    assert.equal(marker.steps.remote, undefined);
+    assert.equal(marker.steps.workspace, true);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("a project half-provisioned before the remote step, stopped before the marker step, never gains a remote either", async () => {
+  const h = await harness();
+  try {
+    const target = join(h.root, "demo");
+    await mkdir(join(target, ".git"), { recursive: true });
+    await writeFile(
+      join(target, MARKER_PATH),
+      JSON.stringify({ version: 1, steps: { mkdir: true }, source: "operator", createdAt: "2026-11-01T09:00:00.000Z" }),
+    );
+    // The step would find the name free and add origin, were it to run.
+    freeName(h.exec);
+    const steps: string[] = [];
+    const prompts: { remote?: string }[] = [];
+    const result = await runProvision(
+      input(h, {
+        settings: { ...SETTINGS, root: h.root, gitHost: "gitea", giteaBase: GITEA_BASE },
+        onStep: (step: string) => steps.push(step),
+        buildPrompt: (arg: { remote?: string }) => {
+          prompts.push(arg);
+          return "PROMPT";
+        },
+      }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    if (result.ok) assert.equal(result.report, `provisioned ${target}`);
+    assert.deepEqual(steps, ["git-init", "marker", "bmad-install", "workspace", "orchestrator"]);
+    assert.equal(h.exec.calls.some((call: ExecCall) => call.args[0] === "ls-remote" || call.args[1] === "add"), false);
+    assert.deepEqual(prompts.map((p) => p.remote), [undefined]);
+    const marker = JSON.parse(await readFile(join(target, MARKER_PATH), "utf8"));
+    assert.equal(marker.remote, undefined);
+    assert.equal(marker.steps.remote, undefined);
+    assert.equal(marker.steps.workspace, true);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("github without gh on PATH fails at remote naming the cure, installs nothing, and the re-run completes once the host is none", async () => {
+  const h = await harness();
+  try {
+    h.exec.failOn = "gh";
+    h.exec.failWith = Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" });
+    const result = await runProvision(input(h, { settings: { ...SETTINGS, root: h.root, gitHost: "github" } }));
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.equal(result.step, "remote");
+      assert.match(result.error, /^GitHub CLI \(gh\) was not found on the daemon's PATH\. Install it there and run gh auth login, or set the git host setting to none$/);
+    }
+    assert.equal(h.exec.calls.some((call: ExecCall) => call.file === "npx"), false);
+    assert.equal(h.sdk.workspacesCreated.length, 0);
+    const target = join(h.root, "demo");
+    assert.deepEqual(JSON.parse(await readFile(join(target, MARKER_PATH), "utf8")).remote, { host: "github" });
+
+    // The cure the message names: with the host set to none, the re-run
+    // resumes at remote, runs no remote command and finishes.
+    h.exec.calls.length = 0;
+    h.exec.failOn = null;
+    h.exec.failWith = null;
+    const prompts: { remote?: string }[] = [];
+    const cured = await runProvision(
+      input(h, {
+        settings: { ...SETTINGS, root: h.root, gitHost: "none" },
+        buildPrompt: (arg: { remote?: string }) => {
+          prompts.push(arg);
+          return "PROMPT";
+        },
+      }),
+    );
+    assert.equal(cured.ok, true, cured.ok ? "" : cured.error);
+    if (cured.ok) assert.equal(cured.report, `provisioned ${target}`);
+    assert.equal(h.exec.calls.some((call: ExecCall) => call.file === "gh" || call.args[0] === "remote"), false);
+    assert.equal(h.exec.calls.filter((call: ExecCall) => call.file === "npx").length, 1);
+    assert.deepEqual(prompts.map((p) => p.remote), [undefined]);
+    const curedMarker = JSON.parse(await readFile(join(target, MARKER_PATH), "utf8"));
+    assert.deepEqual(curedMarker.remote, { host: "none" });
+    assert.equal(curedMarker.steps.remote, true);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("an empty gitea base fails at remote with the fixed message before any remote command", async () => {
+  const h = await harness();
+  try {
+    const result = await runProvision(input(h, { settings: { ...SETTINGS, root: h.root, gitHost: "gitea", giteaBase: "  " } }));
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.equal(result.step, "remote");
+      assert.equal(
+        result.error,
+        "the Gitea base address setting is empty or malformed: give an http or https address with a path and nothing else, such as https://git.example.com/team",
+      );
+    }
+    assert.deepEqual(
+      h.exec.calls.map((call: ExecCall) => [call.file, ...call.args.slice(0, 1)]),
+      [["git", "init"]],
+    );
   } finally {
     await h.cleanup();
   }
@@ -432,6 +894,33 @@ test("the recreate path passes the requesting agent id into the prompt too", asy
     assert.equal(result.ok, true, result.ok ? "" : result.error);
     assert.equal(prompts.length, 1);
     assert.equal(prompts[0].requestedByAgentId, "agent-77");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("the recreate path passes the remote recorded in the marker into the prompt", async () => {
+  const h = await harness();
+  try {
+    freeName(h.exec);
+    const settings = { ...SETTINGS, root: h.root, gitHost: "gitea" as const, giteaBase: GITEA_BASE };
+    const first = await runProvision(input(h, { settings }));
+    assert.equal(first.ok, true, first.ok ? "" : first.error);
+    h.sdk.dropAgent("agent-1");
+
+    const prompts: { remote?: string }[] = [];
+    const result = await runProvision(
+      input(h, {
+        settings,
+        buildPrompt: (arg: { remote?: string }) => {
+          prompts.push(arg);
+          return "PROMPT<<recreated>>";
+        },
+      }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    assert.equal(prompts.length, 1);
+    assert.equal(prompts[0].remote, "gitea");
   } finally {
     await h.cleanup();
   }

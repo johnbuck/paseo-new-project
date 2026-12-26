@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { homedir } from "node:os";
 import { createProvisionService, loadResolvedSettings } from "./provision-service.ts";
-import { RecordingExec } from "./test-helpers.ts";
+import { RecordingExec, argMatch } from "./test-helpers.ts";
 import type { SettingsValues } from "../shared/settings.ts";
 import type { PaseoApi } from "@getpaseo/client";
 
@@ -21,6 +21,8 @@ const SETTINGS: SettingsValues = {
   leakguardPath: "/nonexistent/leakguard",
   promptTemplate: "",
   leakguardPromptTemplate: "",
+  gitHost: "none",
+  giteaBase: "",
 };
 
 /** Minimal PaseoApi fake: enough of config/workspaces/agents for one provision. */
@@ -159,4 +161,59 @@ test("resolved settings expand a tilde in the leak guard path like the root", as
   }));
   assert.equal(resolved.root, join(homedir(), "Projects"));
   assert.equal(resolved.leakguardPath, join(homedir(), ".local/share/leakguard/current/bin/leakguard"));
+});
+
+test("a configured host reaches the orchestrator prompt and the report through the service, under the slugged name", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pnp-svc-"));
+  try {
+    const exec = new RecordingExec();
+    exec.answer(argMatch("gh", "api", "user"), { stdout: "stub-owner\n", stderr: "" });
+    exec.answer((file, args) => file === "gh" && args[1]?.startsWith("repos/"), Object.assign(new Error("Command failed: gh api"), { code: 1, stderr: "gh: Not Found (HTTP 404)\n" }));
+    exec.answer(argMatch("git", "remote", "get-url"), new Error("error: No such remote 'origin'"));
+    const prompts: string[] = [];
+    const titles: string[] = [];
+    const paseo = fakePaseo() as unknown as {
+      workspaces: {
+        create: (input: { title: string }) => Promise<{ id: string }>;
+        ref: (id: string) => { agents: { create: (input: { prompt?: string }) => Promise<{ id: string }> } };
+      };
+    };
+    const innerCreate = paseo.workspaces.create;
+    paseo.workspaces.create = async (input) => {
+      titles.push(input.title);
+      return innerCreate(input);
+    };
+    paseo.workspaces.ref = () => ({
+      agents: {
+        create: async (input) => {
+          prompts.push(input.prompt ?? "");
+          return { id: "agent-1" };
+        },
+      },
+    });
+    const provision = createProvisionService(async () => ({ ...SETTINGS, root, gitHost: "github" }), {}, { exec: exec.exec });
+
+    provision.start({ name: "Demo Web App", goal: "ship it" }, { paseo: paseo as never });
+    const status = await settle(provision, "Demo Web App");
+    assert.equal(status.state, "complete", status.message ?? "");
+    const address = "https://github.com/stub-owner/demo-web-app.git";
+    assert.equal(status.report, `provisioned ${join(root, "demo-web-app")}; remote origin -> ${address}`);
+    assert.deepEqual(titles, ["Demo Web App Orchestrator"]);
+    assert.deepEqual(
+      exec.calls.map((call) => [call.file, ...call.args]).filter((argv) => argv[0] === "gh" || argv[1] === "remote"),
+      [
+        ["gh", "api", "user", "--jq", ".login"],
+        ["git", "remote", "get-url", "origin"],
+        ["gh", "api", "repos/stub-owner/demo-web-app", "--silent"],
+        ["gh", "repo", "create", "stub-owner/demo-web-app", "--private"],
+        ["git", "remote", "add", "origin", address],
+      ],
+    );
+    assert.match(
+      prompts[0] ?? "",
+      /## Remote\n\nThis repository has a remote named `origin`: a private repository on GitHub that the plugin created for this project\.\nRun `git remote -v` for its address\. Pushing to it is outward-facing: it is the operator's decision, not a worker's\.\n\n## Sub-agents and permissions/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

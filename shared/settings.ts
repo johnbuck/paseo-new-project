@@ -25,6 +25,8 @@ export const settingsSchema = z.object({
   // Operator-edited leak guard section, inserted at {{leakguard}} while the
   // leak guard toggle is on. Empty means the built-in default.
   leakguardPromptTemplate: z.string().max(20000).default(""),
+  gitHost: z.enum(["none", "gitea", "github"]).default("none"),
+  giteaBase: z.string().default(""),
 });
 
 export type SettingsValues = z.output<typeof settingsSchema>;

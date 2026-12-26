@@ -9,13 +9,23 @@ import {
   decideOrchestratorInteraction,
   firstIncompleteStep,
   markStep,
+  planRemote,
   planResume,
   readMarker,
   recordOrchestrator,
   writeInitialMarker,
+  type Marker,
+  type MarkerRemote,
+  type StepName,
 } from "./resume.ts";
 import type { ExecFn } from "./provisioner.ts";
 import { MARKER_PATH } from "./validate.ts";
+
+const LOCAL: MarkerRemote = { host: "none" };
+
+function markerOf(steps: Partial<Record<StepName, true>>, remote?: MarkerRemote): Marker {
+  return { version: 1, steps, ...(remote ? { remote } : {}) };
+}
 
 async function tempTarget(): Promise<{ root: string; target: string }> {
   const root = await mkdtemp(join(tmpdir(), "pnp-resume-"));
@@ -43,13 +53,13 @@ test("marker round-trips through .git", async () => {
   const { root, target } = await tempTarget();
   try {
     await mkdir(join(target, ".git"), { recursive: true });
-    const marker = await writeInitialMarker(target, { mkdir: true });
+    const marker = await writeInitialMarker(target, { mkdir: true }, undefined, LOCAL);
     assert.equal(marker.steps.mkdir, true);
     const read = await readMarker(target);
     assert.ok(read);
     assert.equal(read.version, 1);
     assert.equal(read.steps.mkdir, true);
-    assert.equal(STEP_ORDER.length, 6);
+    assert.deepEqual(STEP_ORDER, ["mkdir", "git-init", "marker", "remote", "bmad-install", "workspace", "orchestrator"]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -59,7 +69,12 @@ test("initial marker provenance round-trips and survives later step writes", asy
   const { root, target } = await tempTarget();
   try {
     await mkdir(join(target, ".git"), { recursive: true });
-    await writeInitialMarker(target, { mkdir: true }, { source: "agent", createdAt: "2026-11-16T10:00:00.000Z", requestedByAgentId: "agent-9" });
+    await writeInitialMarker(
+      target,
+      { mkdir: true },
+      { source: "agent", createdAt: "2026-11-16T10:00:00.000Z", requestedByAgentId: "agent-9" },
+      LOCAL,
+    );
     await markStep(target, "git-init");
     await markStep(target, "workspace", { workspaceId: "ws-4" });
     const read = await readMarker(target);
@@ -77,7 +92,7 @@ test("writeInitialMarker without provenance stores no provenance fields", async 
   const { root, target } = await tempTarget();
   try {
     await mkdir(join(target, ".git"), { recursive: true });
-    await writeInitialMarker(target, { mkdir: true });
+    await writeInitialMarker(target, { mkdir: true }, undefined, LOCAL);
     const read = await readMarker(target);
     assert.ok(read);
     assert.equal(read.source, undefined);
@@ -108,7 +123,7 @@ test("markStep preserves earlier steps and persists atomically", async () => {
   const { root, target } = await tempTarget();
   try {
     await mkdir(join(target, ".git"), { recursive: true });
-    await writeInitialMarker(target, { mkdir: true });
+    await writeInitialMarker(target, { mkdir: true }, undefined, LOCAL);
     const marker = await markStep(target, "git-init");
     assert.equal(marker.steps.mkdir, true);
     assert.equal(marker.steps["git-init"], true);
@@ -123,16 +138,107 @@ test("markStep preserves earlier steps and persists atomically", async () => {
   }
 });
 
-test("firstIncompleteStep walks the ordered list", async () => {
+test("firstIncompleteStep walks the ordered list", () => {
   assert.equal(firstIncompleteStep(null), "mkdir");
-  assert.equal(firstIncompleteStep({ version: 1, steps: {} }), "mkdir");
+  assert.equal(firstIncompleteStep(markerOf({})), "mkdir");
+  assert.equal(firstIncompleteStep(markerOf({ mkdir: true, "git-init": true })), "marker");
+  assert.equal(firstIncompleteStep(markerOf({ mkdir: true })), "git-init");
+  assert.equal(firstIncompleteStep(markerOf({}, { host: "none" })), "mkdir");
+  assert.equal(firstIncompleteStep(markerOf({ mkdir: true, "git-init": true, marker: true }, { host: "gitea" })), "remote");
   assert.equal(
-    firstIncompleteStep({ version: 1, steps: { mkdir: true, "git-init": true } }),
-    "marker",
+    firstIncompleteStep(markerOf({ mkdir: true, "git-init": true, marker: true, remote: true }, { host: "gitea" })),
+    "bmad-install",
   );
-  assert.equal(firstIncompleteStep({ version: 1, steps: { mkdir: true } }), "git-init");
   const complete = Object.fromEntries(STEP_ORDER.map((step) => [step, true]));
-  assert.equal(firstIncompleteStep({ version: 1, steps: complete }), null);
+  assert.equal(firstIncompleteStep(markerOf(complete)), null);
+  assert.equal(firstIncompleteStep(markerOf(complete, { host: "none" })), null);
+});
+
+test("firstIncompleteStep treats the remote step as complete for a marker written before it existed", () => {
+  const before = { mkdir: true, "git-init": true, marker: true } as const;
+  assert.equal(firstIncompleteStep(markerOf(before)), "bmad-install");
+  assert.equal(firstIncompleteStep(markerOf({ ...before, "bmad-install": true })), "workspace");
+  assert.equal(
+    firstIncompleteStep(markerOf({ ...before, "bmad-install": true, workspace: true, orchestrator: true })),
+    null,
+  );
+  assert.equal(firstIncompleteStep({ version: 1, steps: {}, install: { pid: 4242, startedAt: "x" } }), "mkdir");
+});
+
+test("writeInitialMarker carries the remote stamp from the marker's first write", async () => {
+  for (const provenance of [undefined, { source: "operator" as const, createdAt: "2026-12-25T09:00:00.000Z" }]) {
+    const { root, target } = await tempTarget();
+    try {
+      const written = await writeInitialMarker(target, { mkdir: true }, provenance, { host: "gitea" });
+      assert.deepEqual(written.remote, { host: "gitea" });
+      const read = await readMarker(target);
+      assert.deepEqual(read?.remote, { host: "gitea" });
+      assert.deepEqual(Object.keys(read ?? {}).sort(), ["remote", "steps", "version", ...(provenance ? ["createdAt", "source"] : [])].sort());
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("planRemote records a planned GitHub creation without touching steps or provenance", async () => {
+  const { root, target } = await tempTarget();
+  try {
+    await mkdir(join(target, ".git"), { recursive: true });
+    await writeInitialMarker(
+      target,
+      { mkdir: true, "git-init": true, marker: true },
+      { source: "agent", createdAt: "2026-12-25T09:00:00.000Z", requestedByAgentId: "agent-9" },
+      { host: "github" },
+    );
+    const planned = await planRemote(target, "github");
+    assert.deepEqual(planned.remote, { host: "github", created: false });
+    const read = await readMarker(target);
+    assert.deepEqual(read?.remote, { host: "github", created: false });
+    assert.deepEqual(read?.steps, { mkdir: true, "git-init": true, marker: true });
+    assert.equal(read?.source, "agent");
+    assert.equal(read?.requestedByAgentId, "agent-9");
+    assert.equal(read?.createdAt, "2026-12-25T09:00:00.000Z");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("planRemote creates a marker holding only the plan when none exists", async () => {
+  const { root, target } = await tempTarget();
+  try {
+    assert.equal(await readMarker(target), null);
+    const planned = await planRemote(target, "github");
+    assert.deepEqual(planned, { version: 1, steps: {}, remote: { host: "github", created: false } });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("markStep records the remote with its step and every later write keeps it", async () => {
+  const { root, target } = await tempTarget();
+  try {
+    await mkdir(join(target, ".git"), { recursive: true });
+    await writeInitialMarker(target, { mkdir: true, "git-init": true, marker: true }, undefined, { host: "github" });
+    const record: MarkerRemote = { host: "github", url: "https://github.com/stub-owner/demo.git", created: true };
+    const marked = await markStep(target, "remote", { remote: record });
+    assert.deepEqual(marked.remote, record);
+    assert.equal(marked.steps.remote, true);
+    await markStep(target, "bmad-install");
+    await markStep(target, "workspace", { workspaceId: "ws-4" });
+    await markStep(target, "orchestrator", { orchestratorAgentId: "agent-1" });
+    const restarted = await recordOrchestrator(target, { workspaceId: "ws-5", orchestratorAgentId: "agent-2" });
+    assert.deepEqual(restarted?.remote, record);
+    assert.equal(restarted?.workspaceId, "ws-5");
+    assert.deepEqual((await readMarker(target))?.remote, record);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("planResume stops a new project at the remote step and resumes an older one past it", () => {
+  const before: Partial<Record<StepName, true>> = { mkdir: true, "git-init": true, marker: true };
+  assert.deepEqual(planResume("marker", markerOf(before, { host: "github" })), { startAt: "remote", backfill: [] });
+  assert.deepEqual(planResume("marker", markerOf(before)), { startAt: "bmad-install", backfill: [] });
 });
 
 test("recordOrchestrator rewrites only the two ids in an existing marker", async () => {
@@ -143,6 +249,7 @@ test("recordOrchestrator rewrites only the two ids in an existing marker", async
       target,
       { mkdir: true, "git-init": true, marker: true, workspace: true },
       { source: "agent", createdAt: "2026-11-16T10:00:00.000Z", requestedByAgentId: "agent-9" },
+      LOCAL,
     );
     await markStep(target, "workspace", { workspaceId: "ws-old", orchestratorAgentId: "agent-old" });
     const marker = await recordOrchestrator(target, { workspaceId: "ws-4", orchestratorAgentId: "agent-77" });
@@ -169,7 +276,7 @@ test("recordOrchestrator keeps an in-flight install record and operator provenan
   const { root, target } = await tempTarget();
   try {
     await mkdir(join(target, ".git"), { recursive: true });
-    await writeInitialMarker(target, { mkdir: true }, { source: "operator", createdAt: "2026-12-25T09:00:00.000Z" });
+    await writeInitialMarker(target, { mkdir: true }, { source: "operator", createdAt: "2026-12-25T09:00:00.000Z" }, LOCAL);
     const before = await readMarker(target);
     await writeFile(join(target, MARKER_PATH), `${JSON.stringify({ ...before, install: { pid: 4242, startedAt: "x" } }, null, 2)}\n`);
     await recordOrchestrator(target, { workspaceId: "ws-1", orchestratorAgentId: "agent-1" });

@@ -4,21 +4,10 @@ import { useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { provisionStatus } from "../shared/contracts";
+import { STEP_LIST, type StepId } from "./provision-steps";
 import { recallLastName, rememberLastName } from "./ui";
 
 type MaybeError = string | null;
-
-const STEP_LIST = [
-  { id: "preflight", label: "Preflight checks" },
-  { id: "mkdir", label: "Create directory" },
-  { id: "git-init", label: "git init (and leak guard, when on)" },
-  { id: "marker", label: "Write resume marker" },
-  { id: "bmad-install", label: "Install BMAD" },
-  { id: "workspace", label: "Create Orchestrator workspace" },
-  { id: "orchestrator", label: "Start orchestrator agent" },
-] as const;
-
-type StepId = (typeof STEP_LIST)[number]["id"];
 
 interface StatusShape {
   jobId: string;

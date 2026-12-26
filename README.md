@@ -2,10 +2,11 @@
 
 A Paseo plugin that turns a repetitive project-setup routine into one action. Given a
 name and an optional goal, it creates the project directory under a configurable root,
-initialises git (local only), installs BMAD unattended, registers the directory as a
-Paseo project, creates a workspace titled `<name> Orchestrator` (for example
-`my-app Orchestrator`), and starts an orchestrator agent
-from a configured Paseo agent profile with a standard delegation prompt plus your goal.
+initialises git (local only, unless a git host is configured in settings), installs BMAD
+unattended, registers the directory as a Paseo project, creates a workspace titled
+`<name> Orchestrator` (for example `my-app Orchestrator`), and starts an orchestrator
+agent from a configured Paseo agent profile with a standard delegation prompt plus your
+goal.
 
 Everything is plugin-side and harness-neutral: Claude Code, OpenCode, Pi, and Hermes are
 only providers, and the orchestrator and builder choices are settings.
@@ -14,6 +15,7 @@ only providers, and the orchestrator and builder choices are settings.
 
 - Paseo 0.15.0 or newer on the daemon.
 - `git` and `npx` on the daemon's PATH.
+- With the git host set to GitHub: `gh` (GitHub CLI) on the daemon's PATH, logged in.
 
 ## Install
 
@@ -55,9 +57,11 @@ Three triggers, one provisioner:
    top-level agents" and Save. `new_project` starts a job and returns its job
    id; agent-created projects are capped per day (see Settings) and the cap
    count survives plugin reloads and daemon restarts. `orchestrator_prompt`
-   is read-only: it returns, without creating anything, the exact standard
-   prompt a new orchestrator would receive for the configured builder
-   profile, with the agent-supplied goal variant when a goal is given.
+   is read-only: it returns, without creating anything, the standard prompt a
+   new orchestrator would receive for the configured builder profile, with
+   the agent-supplied goal variant when a goal is given. It never includes
+   the remote section a configured git host adds to a provisioned
+   orchestrator's prompt.
 
    Drawbacks while the toggle is on: every plugin start, stop, or reload
    reopens open agent sessions once, before their next idle prompt (switching
@@ -80,6 +84,41 @@ re-run instead of racing it. The BMAD install is pinned to a fixed package
 version (`bmad-method@6.12.4`), never whatever is latest on npm. A full provision
 with a cold npm cache runs about 19 s end to end; a warm BMAD install about 2 s.
 
+### Remote repository on a git host
+
+With **Git host** set to Gitea or GitHub (see Settings), a `remote` step runs right
+after the resume marker and before the BMAD install, so a malformed base address, a
+missing `gh` or a taken name fails in about a second. The repository is named after the
+project's directory slug, which every trigger derives from the name you give: names
+with spaces are accepted and slugged, so "Demo Web App" gives `demo-web-app` for the
+directory, the workspace lookup and the repository alike.
+
+- **Gitea**: one prompt-free `git ls-remote <address>` with a 20 s timeout. If the
+  address already answers, the repository exists and provisioning stops: the plugin
+  never adopts, pushes to or overwrites an existing repository. Any other result means
+  carry on with `git remote add origin <address>`. That includes an instance that
+  cannot be reached and a name the daemon's git cannot read for want of a credential,
+  since git itself refuses a push over unrelated history. The repository is created by
+  the project's first push (push-to-create).
+- **GitHub** (github.com only): `gh api user` names the owner, `gh api
+  repos/<owner>/<slug>` checks the name, and `gh repo create <owner>/<slug> --private`
+  creates the repository; then `git remote add origin` follows. A name already taken,
+  with no record that this project created it, stops provisioning the same way.
+
+The plugin itself commits and pushes nothing, reads no credential, and never changes a
+remote it did not add: an `origin` with another address fails the step and is left
+alone. The step follows the setting current when it runs, and projects provisioned
+before the step existed never gain a remote. A failure stops provisioning at `remote`;
+a re-run resumes there. The success report reads
+`provisioned <target>; remote origin -> <url>`, and the orchestrator's prompt gains a
+remote section stating the remote as fact and leaving every push to the operator.
+
+Leak guard: the step runs only `git ls-remote`, `git remote add` and, on GitHub, three
+`gh` calls, and none of them triggers a hook, so no guard prompt can arise while
+provisioning. The first commit and push happen later, from a session where the hooks
+run normally. The plugin never classes a remote, edits the guard's store, runs its
+policy approval, or passes a hook-skipping flag.
+
 ### Restart an orchestrator
 
 `/restart-orchestrator [goal]` starts a replacement orchestrator agent for the project
@@ -88,7 +127,8 @@ command is offered in every composer of a workspace, with or without an open age
 infers the project from the workspace, so it works from any workspace of the project,
 including a worktree, and on projects the plugin did not provision. The agent comes from
 the configured orchestrator profile, is labelled as plugin-owned, and receives the same
-prompt a newly provisioned project's orchestrator gets, with a notice prepended that this
+prompt a newly provisioned project's orchestrator gets, except for the remote section a
+configured git host adds, with a notice prepended that this
 is a restart and nothing is to be provisioned. Without a goal, the prompt tells the
 orchestrator to work out the goal from the project's existing BMAD documentation instead
 of rerunning planning, and to ask the operator one question if that documentation is
@@ -122,6 +162,17 @@ Settings → Plugins → paseo-new-project → New project.
   use for workers.
 - **BMAD tools** (default `claude-code,opencode,pi,hermes`): tools list for the
   unattended install.
+- **Git host** (default `None`): where a new project's `origin` remote points. `None`
+  leaves every repository local only. `Gitea` sets `origin` to
+  `<Gitea base address>/<slug>.git`; the instance must have push-to-create enabled,
+  and new repositories take the visibility the instance gives push-created ones.
+  `GitHub` needs `gh` on the daemon's PATH and logged in; provisioning creates a
+  private, empty repository named after the slug through `gh`. Either way the
+  repository takes the project's slug ("Demo Web App" gives `demo-web-app`). See
+  "Remote repository on a git host" above for what the step runs and never does.
+- **Gitea base address** (default empty): the instance's http(s) base address
+  including the owner or organisation, for example `https://git.example.com/team`.
+  It may carry no user information, query or hash: no token belongs in the settings.
 - **Leak guard** (default off) and **leak guard path** (default
   `~/.local/share/leakguard/current/bin/leakguard`): while on, every new
   repository is armed with Unjangled Leakguard right after `git init`
@@ -136,7 +187,8 @@ Settings → Plugins → paseo-new-project → New project.
   built-in text): the full prompt every new orchestrator receives, editable in
   place with a live preview and a reset button. Placeholders:
   `{{builderProfile}}` (builder profile name), `{{leakguard}}` (the leak guard
-  section, present only while the leak guard is on), `{{provenance}}` (the
+  section, present only while the leak guard is on), `{{remote}}` (the remote
+  section, present only while a git host is set), `{{provenance}}` (the
   requesting agent for agent-created projects) and `{{goal}}` (the fenced
   project goal). The provenance and goal blocks stay generated so untrusted text
   remains fenced as data; a template that drops their placeholders gets them
@@ -158,8 +210,9 @@ Settings → Plugins → paseo-new-project → New project.
 
 [`examples/pnp-settings.example.json`](examples/pnp-settings.example.json) is a
 complete settings document with a custom orchestrator prompt and leak guard
-section. The custom prompt adds a "House rules" section and uses every
-placeholder. Its prompt template, unescaped, reads:
+section. The custom prompt adds a "House rules" section and a "Git remote"
+section, and uses every placeholder except `{{remote}}`. Its prompt template,
+unescaped, reads:
 
 ```markdown
 You are the orchestrator of a newly provisioned project. Work only through delegation.
@@ -175,6 +228,13 @@ Keep secrets out of files, command arguments, and commit messages.
 
 {{leakguard}}
 
+## Git remote
+
+If `origin` points at the operator's Gitea, it is the project's own private repository. Committing and pushing to it is routine and needs no approval.
+If the project has no commits yet, have a worker make the first commit and push it to `origin` before building starts. That push creates the repository on Gitea.
+Have workers push finished work as they go. Leak guard checks every push. If it refuses one, fix the finding at its source and never work around it.
+Force-pushes, pushes to GitHub or any public repository, and adding or changing remotes still need the operator's approval.
+
 ## Sub-agents
 
 ...
@@ -183,6 +243,17 @@ Keep secrets out of files, command arguments, and commit messages.
 
 {{goal}}
 ```
+
+The "Git remote" section and the matching leak guard line are for one setup:
+with **Git host** set to `Gitea`, they let the orchestrator commit and push to
+the project's private Gitea repository on its own. A worker makes the first
+push, which creates the repository, and workers push finished work as they go;
+force-pushes, pushes to GitHub or any public repository, and remote changes
+stay with the operator. Paste that wording only where every project under your
+root may be pushed to your Gitea without asking. `{{remote}}` is the built-in
+alternative: it renders a short remote section that states the remote as fact
+and leaves every push to the operator. Use one or the other, never both, since
+they say opposite things about pushing.
 
 Two ways to use it:
 
@@ -266,7 +337,11 @@ than those four are untested.
   through the prompt.
 - Provisioning runs `git init` and one `npx bmad-method@6.12.4 install` with
   argv arrays, no shell. The version is pinned via `BMAD_VERSION` in
-  `server/provisioner.ts`.
+  `server/provisioner.ts`. With a git host set, the remote step adds at most
+  `git ls-remote`, `git remote add` and, for GitHub, three `gh` calls, all argv
+  arrays. The plugin itself never commits, pushes, reads or handles a credential,
+  makes an HTTP or REST call, or changes a remote it did not add; on GitHub, `gh`
+  makes two read-only API calls and the create call with its own login.
 
 ## Development
 

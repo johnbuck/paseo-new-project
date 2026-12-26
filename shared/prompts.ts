@@ -8,6 +8,7 @@ export interface OrchestratorPromptInput {
   requestedByAgentId?: string;
   /** True when the repository was armed with Unjangled Leakguard at provisioning. */
   leakguard?: boolean;
+  remote?: "gitea" | "github";
   /** Operator-edited main template; empty or whitespace-only uses DEFAULT_PROMPT_TEMPLATE. */
   template?: string;
   /** Operator-edited leak guard section; empty or whitespace-only uses DEFAULT_LEAKGUARD_TEMPLATE. */
@@ -17,7 +18,7 @@ export interface OrchestratorPromptInput {
 }
 
 /** Placeholders the main template understands. Unknown `{{...}}` text is left as written. */
-export const PROMPT_PLACEHOLDERS = ["builderProfile", "leakguard", "provenance", "goal"] as const;
+export const PROMPT_PLACEHOLDERS = ["builderProfile", "leakguard", "remote", "provenance", "goal"] as const;
 
 export const DEFAULT_PROMPT_TEMPLATE = [
   `You are the orchestrator of a newly provisioned project. Work only through delegation.`,
@@ -30,6 +31,8 @@ export const DEFAULT_PROMPT_TEMPLATE = [
   `If a tool call or command is refused or blocked by a policy, do not try to get around it; report it to the operator if the work cannot proceed.`,
   ``,
   `{{leakguard}}`,
+  ``,
+  `{{remote}}`,
   ``,
   `## Sub-agents and permissions`,
   ``,
@@ -52,6 +55,30 @@ export const DEFAULT_LEAKGUARD_TEMPLATE = [
   `Fix every finding at its source. Never skip, disable, or work around the hooks.`,
   `If a finding points at a real credential, stop that work and tell the operator so it can be rotated. Leave exemptions and pushes to the operator.`,
 ].join("\n");
+
+const REMOTE_SECTION_TAIL = `Run \`git remote -v\` for its address. Pushing to it is outward-facing: it is the operator's decision, not a worker's.`;
+
+// Both sections are rendered again for a recreated orchestrator, which can be
+// long after the project's first push, so neither claims what the host holds now.
+export const REMOTE_GITEA_SECTION = [
+  `## Remote`,
+  ``,
+  `This repository has a remote named \`origin\`. The repository on Gitea does not exist until the first push to it creates it, with the visibility the Gitea instance gives push-created repositories.`,
+  REMOTE_SECTION_TAIL,
+].join("\n");
+
+export const REMOTE_GITHUB_SECTION = [
+  `## Remote`,
+  ``,
+  `This repository has a remote named \`origin\`: a private repository on GitHub that the plugin created for this project.`,
+  REMOTE_SECTION_TAIL,
+].join("\n");
+
+function remoteSection(remote: "gitea" | "github" | undefined): string {
+  if (remote === "gitea") return REMOTE_GITEA_SECTION;
+  if (remote === "github") return REMOTE_GITHUB_SECTION;
+  return "";
+}
 
 /**
  * Prepended to the rendered template for a replacement orchestrator: the
@@ -110,6 +137,7 @@ export function orchestratorPrompt(input: OrchestratorPromptInput): string {
   const rendered = render(template, {
     builderProfile: input.builderProfile,
     leakguard,
+    remote: remoteSection(input.remote),
     provenance: provenanceBlock(input.requestedByAgentId),
     goal: goalBlock(input.goal, input.goalSource ?? "operator", input.occasion),
   });

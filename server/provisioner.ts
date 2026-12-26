@@ -14,17 +14,22 @@ import {
   writeInitialMarker,
   type Marker,
   type MarkerProvenance,
+  type MarkerRemote,
   type OrchestratorSnapshot,
   type StepName,
 } from "./resume.ts";
+import { ensureRemote } from "./remote.ts";
 import { scrubSecrets } from "./scrub.ts";
 import { resolveTarget } from "./validate.ts";
 
-export type ExecFn = (
-  file: string,
-  args: string[],
-  options?: { cwd?: string; onSpawn?: (pid: number | undefined) => void },
-) => Promise<{ stdout: string; stderr: string }>;
+export interface ExecOptions {
+  cwd?: string;
+  onSpawn?: (pid: number | undefined) => void;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}
+
+export type ExecFn = (file: string, args: string[], options?: ExecOptions) => Promise<{ stdout: string; stderr: string }>;
 
 export interface WorkspaceAgentCreateInput {
   config: { provider: string } & Record<string, unknown>;
@@ -164,8 +169,16 @@ class StepError extends Error {
   }
 }
 
-const STEP_ORDER: StepName[] = ["mkdir", "git-init", "marker", "bmad-install", "workspace", "orchestrator"];
-const STEP_INDEX: Record<StepName, number> = { mkdir: 0, "git-init": 1, marker: 2, "bmad-install": 3, workspace: 4, orchestrator: 5 };
+const STEP_ORDER: StepName[] = ["mkdir", "git-init", "marker", "remote", "bmad-install", "workspace", "orchestrator"];
+const STEP_INDEX: Record<StepName, number> = {
+  mkdir: 0,
+  "git-init": 1,
+  marker: 2,
+  remote: 3,
+  "bmad-install": 4,
+  workspace: 5,
+  orchestrator: 6,
+};
 
 /** Pinned BMAD version the provisioner installs; bump this one line to upgrade. */
 const BMAD_VERSION = "6.12.4";
@@ -179,6 +192,7 @@ export interface BuildPromptInput {
   requestedByAgentId?: string;
   /** True when the provisioner arms Leakguard in new repositories. */
   leakguard: boolean;
+  remote?: "gitea" | "github";
 }
 
 export type BuildPromptFn = (input: BuildPromptInput) => string;
@@ -308,13 +322,17 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
 
   if (plan.backfill.length > 0) {
     const backfill = Object.fromEntries(plan.backfill.map((step) => [step, true])) as Partial<Record<StepName, true>>;
-    await writeInitialMarker(target, backfill, provenance);
+    await writeInitialMarker(target, backfill, provenance, { host: settings.gitHost });
   }
 
   let workspaceId: string | null = marker?.workspaceId ?? null;
+  let remote: MarkerRemote | undefined = marker?.remote;
 
   for (const step of STEP_ORDER) {
     if (STEP_INDEX[step] < STEP_INDEX[plan.startAt ?? "orchestrator"]) continue;
+    // A marker written before the remote step existed has no `remote` key:
+    // that project never gains a remote, whatever step it resumes at.
+    if (step === "remote" && marker && marker.remote === undefined) continue;
     input.onStep?.(step);
 
     try {
@@ -324,7 +342,7 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
         if (resolved.existing !== "empty") {
           await fsMkdir(target);
         }
-        await markStep(target, step);
+        await markStep(target, step, marker ? undefined : { remote: { host: settings.gitHost } });
       } else if (step === "git-init") {
         await exec("git", ["init"], { cwd: target });
         // Arm before the step is marked: a failed arm leaves git-init
@@ -343,9 +361,12 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
         await markStep(target, step);
       } else if (step === "marker") {
         if (!marker) {
-          await writeInitialMarker(target, { mkdir: true, "git-init": true }, provenance);
+          await writeInitialMarker(target, { mkdir: true, "git-init": true }, provenance, { host: settings.gitHost });
         }
         await markStep(target, step);
+      } else if (step === "remote") {
+        remote = await ensureRemote({ target, name, host: settings.gitHost, settings, exec });
+        await markStep(target, step, { remote });
       } else if (step === "bmad-install") {
         // A plugin reload mid-install (or an orphaned installer) must not end
         // with two installers in the same directory: while the recorded
@@ -416,6 +437,7 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
               goalSource: goalSource ?? "operator",
               requestedByAgentId: input.requestedByAgentId,
               leakguard: settings.leakguardEnabled,
+              remote: promptHost(remote),
             }),
           });
           agentId = agent.id;
@@ -429,7 +451,12 @@ async function provision(input: ProvisionInput, captureTarget: (target: string) 
     }
   }
 
-  return { ok: true, kind: "provisioned", report: `provisioned ${target}`, target };
+  const remoteClause = remote?.url ? `; remote origin -> ${remote.url}` : "";
+  return { ok: true, kind: "provisioned", report: `provisioned ${target}${remoteClause}`, target };
+}
+
+function promptHost(remote: MarkerRemote | undefined): "gitea" | "github" | undefined {
+  return remote?.host === "gitea" || remote?.host === "github" ? remote.host : undefined;
 }
 
 /**
@@ -524,6 +551,7 @@ async function completeRun(input: {
         goalSource: input.goalSource,
         requestedByAgentId: input.requestedByAgentId,
         leakguard: input.leakguard,
+        remote: promptHost(marker.remote),
       }),
     });
     input.onOwnedAgent?.(agent.id);
